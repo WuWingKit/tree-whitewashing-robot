@@ -70,16 +70,16 @@ $state.upper | Select-Object available,pump_requested,pump_output,report_age_ms
 
 ## 构建与测试
 
-准备 Python 3、Node.js、Keil ARM Compiler 5。STM32 的准备脚本要用正点原子资料中包含的 `3，标准例程-HAL库版本.zip` 生成 HAL/CMSIS 依赖和 Keil 工程，并校验 ST USB Host 3.5.1。将该资料放到团队机器上，通过 `--materials` 指定目录。ESP32 工具链和固定 UVC 提交见[官方依赖说明](../firmware/sensor_test/SOURCES.md)，整合版还使用 Arduino-ESP32 3.2.1。Windows SDK 和中间构建目录用英文路径。各脚本的 `--help` 可查看 SDK、Keil 和工具链路径参数。
+准备 Python 3、Node.js、Keil ARM Compiler 5。仓库已包含 Keil 工程和 HAL/CMSIS。运行准备脚本以获取并校验 ST USB Host 3.5.1。ESP32 工具链和固定 UVC 提交见[官方依赖说明](../firmware/sensor_test/SOURCES.md)，整合版还使用 Arduino-ESP32 3.2.1。Windows SDK 和中间构建目录用英文路径。各脚本的 `--help` 可查看 SDK、Keil 和工具链路径参数。
 
 ```powershell
 python firmware/board_profiles/generate.py --check
 python firmware/remote_control/tools/test_core.py
 python firmware/remote_control/tools/test_core.py --suite camera
 node firmware/remote_control/tests/test_web.mjs
-python firmware/remote_control/tools/prepare.py --materials "厂商资料目录"
+python firmware/remote_control/tools/prepare.py --keil-only
 python firmware/remote_control/tools/build_stm32.py --profile pcb_v2
 python firmware/remote_control/tools/build_integrated.py --profile pcb_v2
 ```
 
-STM32 入口是生成的 Keil 工程 `RemoteControl_PCB_V2`，也可通过脚本生成 `firmware/remote_control/stm32/build/pcb_v2/remote_control.hex`。ESP32 本地生成 `firmware/remote_control/esp32/build/integrated/pcb_v2/app.bin` 和 `ota.json`。原车 OTA 使用与该台设备配套的凭据和分区，更新前核对[烧录方式](../firmware/remote_control/DUAL_CAMERA_SPI.md)。仓库提供源码和构建脚本，现车 OTA 凭据及包含它的预编译 ESP32 镜像留在设备维护侧。
+打开 [Keil 工程](../firmware/remote_control/stm32/RemoteControl.uvprojx)并选择 `RemoteControl_PCB_V2`，也可通过脚本生成 `firmware/remote_control/stm32/build/pcb_v2/remote_control.hex`。ESP32 本地生成 `firmware/remote_control/esp32/build/integrated/pcb_v2/app.bin` 和 `ota.json`。当前默认构建匹配 [STM32 USB2 Hub 接线](../firmware/remote_control/STM32_HUB_ACTUATOR_TEST.md)。旧分接方案使用 `--camera-topology spi` 构建 ESP32。原车 OTA 使用与该台设备配套的凭据和分区。仓库提供源码和构建脚本，现车 OTA 凭据及包含它的预编译 ESP32 镜像留在设备维护侧。

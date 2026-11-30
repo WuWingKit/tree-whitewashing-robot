@@ -1,5 +1,7 @@
 # 电脑无线遥控底盘测试程序
 
+> **2026-11-30 更新** · V4.2 现板用 `0.6.0-stm32-hub-actuator-test`。两台相机接 STM32 USB2 的 Hub，上装网页保留水泵及搅拌开关，并增加三线 PWM 舵机和 HU108 滑台点动。见 [本版烧录、接线和测试顺序](STM32_HUB_ACTUATOR_TEST.md)。
+
 > **2026-11-20 更新：** 现板 `pcb_v2` 已加入高电平有效的搅拌器/水泵网页开关、STM32 输出报告和 USB 枚举诊断，保留三路 TOF、底盘遥控及 OTA。见 [联合测试与接线说明](BENCH_TEST_20261120.md)。请刷入两端配套版本 `0.4.0-upper-usb-tof`；下方早期版本记录作为历史保留。
 
 
@@ -20,40 +22,41 @@
 |`stm32/App`|F407 HAL主程序、固定引脚与轮向配置|
 |`common`|两板共用的12字节CRC帧；可测试的运动/停车逻辑|
 |`esp32/RemoteControl`|Arduino S3工程、嵌入式网页源文件|
-|`tools/prepare.py`|从本地正点原子压缩包抽取ST HAL/CMSIS，生成Keil工程与网页头文件|
+|`stm32/RemoteControl.uvprojx`|Keil 工程。V4.2 使用 `RemoteControl_PCB_V2`|
+|`tools/prepare.py`|准备固定版本的 USB Host 依赖，按需生成 ESP32 网页头文件|
 |`tools/build_stm32.py`|使用ARM Compiler 5命令行生成HEX、BIN|
 |`tools/build_esp32.py`|使用已安装Arduino CLI在英文路径构建S3|
 |`tools/test_core.py`、`tests`|共享C逻辑及浏览器行为测试|
 
-原硬件资料不修改；抽取的第三方库放在被Git忽略的`.vendor`目录，不把限制用途的厂商应用源文件直接作为本项目公开代码。
+仓库随 Keil 工程提供所需的 ST HAL、设备头文件、启动代码及 Arm CMSIS 内核文件，保留各文件的原始版权和许可证声明。USB Host v3.5.1 由准备脚本从 ST 官方仓库取得并校验 SHA-256。
 
 ## 1. 准备工程
 
 在仓库根目录，用Python 3执行：
 
 ```powershell
-python firmware/remote_control/tools/prepare.py
+python firmware/remote_control/tools/prepare.py --keil-only
 ```
 
-默认查找本仓库`硬件资料`目录中的`3，标准例程-HAL库版本.zip`；资料位于别处时：
+离线时可用 `--usb-host-archive` 指定同一版本的官方 ZIP。也可以用 `--materials` 从现有厂商资料重新生成工程：
 
 ```powershell
 python firmware/remote_control/tools/prepare.py --materials "你的硬件资料目录"
 ```
 
-生成`stm32/RemoteControl.uvprojx`、ST依赖和Arduino所需`src/rc_protocol.*`、`web_ui.h`。修改网页或公共协议后重跑。无需安装Python第三方包。
+构建 ESP32 时，对应构建脚本会生成 `src/rc_protocol.*` 和网页头文件。直接用 Arduino IDE 时，先运行不带 `--keil-only` 的 `prepare.py`。
 
 ## 2. STM32编译与烧录
 
-用Keil打开生成的`stm32/RemoteControl.uvprojx`，选择STM32F407ZGTx、ARM Compiler 5，编译。工程继承旧模板的设备包标识；若本机没有该版DFP，在Keil安装/选择可用STM32F4设备包即可。若只安装了Compiler 6，需要先适配旧CMSIS/启动文件；本次验证使用Compiler 5。
+在 Keil µVision 中打开 `stm32/RemoteControl.uvprojx`，选择 `RemoteControl_PCB_V2`，使用 ARM Compiler 5 和 `Keil.STM32F4xx_DFP.2.11.0` 编译。芯片为 STM32F407ZGTx。
 
 Keil的Debug选用ST-Link、Port选SW，按实际连接配置下载后复位运行。本机也可以直接命令行编译：
 
 ```powershell
-python firmware/remote_control/tools/build_stm32.py --keil "E:/Keil_v5"
+python firmware/remote_control/tools/build_stm32.py --profile pcb_v2 --keil "E:/Keil_v5"
 ```
 
-输出`stm32/build/remote_control.hex`及`.bin`，应用地址**0x08000000**，没有IAP偏移。使用ST-LINK下载HEX（地址自带）或BIN（手动地址0x08000000），下载后复位运行。程序会覆盖原有演示固件，首次可先备份原程序。
+输出 `stm32/build/pcb_v2/remote_control.hex` 及 `.bin`，应用地址为 **0x08000000**。使用 ST-Link 下载 HEX 后复位运行。首次可先备份原程序。
 
 PF10板载灯约每500ms切换，PF9表示控制启用；若实物灯极性/板版不同，以网页状态为准。启动不自动转轮。先断开电机电池，确认程序在运行和状态串口接通，再接驱动电源。
 

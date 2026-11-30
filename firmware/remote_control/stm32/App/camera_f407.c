@@ -32,6 +32,8 @@ static uint16_t spi_attempts, spi_acks;
 static uint32_t jpeg_ok, jpeg_bad, payload_gaps, jpeg_last_size;
 static uint32_t jpeg_head, jpeg_tail;
 static bool reprobe;
+static uint8_t requested_port;
+static uint16_t request_generation;
 
 static void debug_uart_init(void)
 {
@@ -373,6 +375,210 @@ static USBH_StatusTypeDef video_poll(USBH_HandleTypeDef *h)
 static USBH_StatusTypeDef video_sof(USBH_HandleTypeDef *h) { (void)h; return USBH_OK; }
 static USBH_ClassTypeDef video = { "UVC", VIDEO_CLASS, video_init, video_deinit,
                                    video_requests, video_poll, video_sof, NULL };
+
+/* The Cube host enumerates the root device. A hub controller here powers and
+ * monitors its ports, then enumerates one selected FS camera using its own EP0.
+ * Root EP0 uses channels 0/1; child EP0 uses 2/3 and UVC may allocate 4. */
+enum { HUB_DESC, HUB_POWER, HUB_WAIT_POWER, HUB_SCAN, HUB_DISABLE, HUB_CLEAR_CONNECTION, HUB_RESET, HUB_WAIT_RESET,
+       HUB_CLEAR_RESET, HUB_SETTLE };
+enum { CHILD_NONE, CHILD_DEV, CHILD_ADDR, CHILD_CFG_HEAD, CHILD_CFG, CHILD_SET_CFG,
+       CHILD_PROBE, CHILD_STREAM, CHILD_FAILED };
+enum { HUB_MAX_PORTS=8, HUB_CAMERA_PORTS=2, HUB_PORT_ENABLE=1, HUB_PORT_RESET=4,
+       HUB_PORT_POWER=8, HUB_C_PORT_CONNECTION=16, HUB_C_PORT_RESET=20 };
+static USBH_HandleTypeDef child;
+static uint32_t hub_deadline, hub_poll_at, child_started, child_ready_at;
+static uint16_t hub_selection_generation;
+static uint8_t hub_phase, hub_ports, hub_connected, hub_port, scan_port, power_port;
+static uint8_t child_phase, child_port;
+static uint8_t hub_data[8];
+static bool hub_active, hub_failed;
+
+static USBH_StatusTypeDef hub_request(USBH_HandleTypeDef *h, uint8_t type, uint8_t request,
+                                    uint16_t value, uint16_t index, uint16_t length)
+{
+    if (h->RequestState==CMD_SEND) {
+        memset(hub_data,0,sizeof hub_data);
+        h->Control.setup.b.bmRequestType=type; h->Control.setup.b.bRequest=request;
+        h->Control.setup.b.wValue.w=value; h->Control.setup.b.wIndex.w=index;
+        h->Control.setup.b.wLength.w=length;
+    }
+    return USBH_CtlReq(h,hub_data,length);
+}
+
+static void hub_close_child(void)
+{
+    if (child_phase==CHILD_NONE) return;
+    video_deinit(&child);
+    if (child.device.is_connected) {
+        USBH_ClosePipe(&child,child.Control.pipe_in);
+        USBH_ClosePipe(&child,child.Control.pipe_out);
+        child.device.is_connected=0;
+    }
+    child_phase=CHILD_NONE;
+}
+
+static bool hub_child_ep0(uint8_t size)
+{
+    return USBH_OpenPipe(&child,child.Control.pipe_in,0x80,child.device.address,USBH_SPEED_FULL,USBH_EP_CONTROL,size)==USBH_OK &&
+           USBH_OpenPipe(&child,child.Control.pipe_out,0,child.device.address,USBH_SPEED_FULL,USBH_EP_CONTROL,size)==USBH_OK;
+}
+
+static void hub_start_child(USBH_HandleTypeDef *h, uint32_t now)
+{
+    memset(&child,0,sizeof child);
+    child.pData=h->pData;
+    child.device.speed=USBH_SPEED_FULL;
+    child.device.is_connected=1;
+    child.Control.pipe_in=2; child.Control.pipe_out=3;
+    child.RequestState=CMD_SEND; child.Timer=h->Timer;
+    for (unsigned i=0;i<4;i++) child.Pipes[i]=0x8000u;
+    child_phase=CHILD_DEV; child_started=child_ready_at=now;
+    if (!hub_child_ep0(64)) {hub_close_child();child_phase=CHILD_FAILED;state=CAMERA_USB_ERROR;}
+}
+
+static void hub_poll_child(USBH_HandleTypeDef *h, uint32_t now)
+{
+    USBH_StatusTypeDef status=USBH_OK;
+    if ((int32_t)(now-child_ready_at)<0) return;
+    child.Timer=h->Timer;
+    switch (child_phase) {
+    case CHILD_DEV: status=USBH_Get_DevDesc(&child,8);break;
+    case CHILD_ADDR: status=USBH_SetAddress(&child,(uint8_t)(child_port+1));break;
+    case CHILD_CFG_HEAD: status=USBH_Get_CfgDesc(&child,9);break;
+    case CHILD_CFG: status=USBH_Get_CfgDesc(&child,child.device.CfgDesc.wTotalLength);break;
+    case CHILD_SET_CFG: status=USBH_SetCfg(&child,child.device.CfgDesc.bConfigurationValue);break;
+    case CHILD_PROBE: status=video_requests(&child);break;
+    case CHILD_STREAM: (void)video_poll(&child);return;
+    default: return;
+    }
+    if (now-child_started>=5000u || (status!=USBH_OK && status!=USBH_BUSY)) {
+        camera_usb_state_t error=state==CAMERA_USB_UNSUPPORTED?state:CAMERA_USB_ERROR;
+        hub_close_child();child_phase=CHILD_FAILED;state=error;return;
+    }
+    if (status==USBH_BUSY) return;
+    if (child_phase==CHILD_DEV) {
+        uint8_t size=child.device.DevDesc.bMaxPacketSize;
+        if ((size!=8 && size!=16 && size!=32 && size!=64) || !hub_child_ep0(size)) status=USBH_FAIL;
+    } else if (child_phase==CHILD_ADDR) {
+        child.device.address=(uint8_t)(child_port+1);
+        status=hub_child_ep0(child.device.DevDesc.bMaxPacketSize)?USBH_OK:USBH_FAIL;
+        child_ready_at=now+3u; /* USB address recovery before the next setup packet. */
+    } else if (child_phase==CHILD_CFG_HEAD) {
+        if (child.device.CfgDesc.wTotalLength<9 || child.device.CfgDesc.wTotalLength>sizeof child.device.CfgDesc_Raw)
+            status=USBH_FAIL;
+    } else if (child_phase==CHILD_SET_CFG) status=video_init(&child);
+    if (status!=USBH_OK) {
+        hub_close_child();child_phase=CHILD_FAILED;state=CAMERA_USB_UNSUPPORTED;return;
+    }
+    ++child_phase;
+}
+
+static USBH_StatusTypeDef hub_init(USBH_HandleTypeDef *h)
+{
+    (void)h;
+    hub_active=true;hub_failed=false;hub_phase=HUB_DESC;hub_connected=hub_ports=child_port=0;
+    child_phase=CHILD_NONE;state=CAMERA_USB_ENUMERATING;
+    return USBH_OK;
+}
+
+static USBH_StatusTypeDef hub_deinit(USBH_HandleTypeDef *h)
+{
+    (void)h;
+    hub_close_child();hub_active=false;hub_connected=hub_ports=child_port=0;state=CAMERA_USB_WAITING;
+    return USBH_OK;
+}
+
+static USBH_StatusTypeDef hub_poll(USBH_HandleTypeDef *h)
+{
+    USBH_StatusTypeDef result;
+    uint32_t now=HAL_GetTick();
+    uint8_t desired=enabled && now-last_command<500u ? requested_port : 0;
+    if (hub_failed) return USBH_OK;
+    switch (hub_phase) {
+    case HUB_DESC:
+        result=hub_request(h,0xa0,6,0x2900,0,7);
+        if (result==USBH_OK && hub_data[1]==0x29 && hub_data[2] && hub_data[2]<=HUB_MAX_PORTS) {
+            hub_ports=hub_data[2];power_port=1;hub_phase=HUB_POWER;
+            hub_deadline=(uint32_t)hub_data[5]*2u+100u;
+            if (hub_data[3]&2u) {hub_deadline+=now;hub_phase=HUB_WAIT_POWER;} /* no power switching */
+        } else if (result!=USBH_BUSY) {hub_failed=true;state=CAMERA_USB_UNSUPPORTED;}
+        break;
+    case HUB_POWER:
+        result=hub_request(h,0x23,3,HUB_PORT_POWER,power_port,0);
+        if (result==USBH_OK && ++power_port>hub_ports) {hub_deadline+=now;hub_phase=HUB_WAIT_POWER;}
+        else if (result!=USBH_OK && result!=USBH_BUSY) {hub_failed=true;state=CAMERA_USB_ERROR;}
+        break;
+    case HUB_WAIT_POWER:
+        if ((int32_t)(now-hub_deadline)>=0) {hub_phase=HUB_SCAN;scan_port=1;hub_poll_at=now;state=CAMERA_USB_WAITING;}
+        break;
+    case HUB_SCAN:
+        if (h->RequestState==CMD_SEND) {
+            if (child_port && (desired!=child_port || request_generation!=hub_selection_generation)) {
+                hub_port=child_port;hub_close_child();child_port=0;hub_phase=HUB_DISABLE;break;
+            }
+            if (desired && !child_port && (hub_connected&(1u<<(desired-1u)))) {
+                hub_port=child_port=desired;hub_selection_generation=request_generation;
+                hub_phase=HUB_CLEAR_CONNECTION;state=CAMERA_USB_ENUMERATING;break;
+            }
+            if ((int32_t)(now-hub_poll_at)<0) {hub_poll_child(h,now);break;}
+        }
+        result=hub_request(h,0xa3,0,0,scan_port,4);
+        if (result!=USBH_BUSY) {
+            if (result==USBH_OK) {
+                uint8_t bit=(uint8_t)(1u<<(scan_port-1u));
+                bool attached=(hub_data[0]&1u)!=0;
+                if (attached) hub_connected|=bit;
+                else hub_connected&=(uint8_t)~bit;
+                if (child_port==scan_port && (!attached || (hub_data[2]&1u))) {
+                    hub_close_child();child_port=0;state=CAMERA_USB_WAITING;
+                }
+            }
+            if (++scan_port>hub_ports || scan_port>HUB_CAMERA_PORTS) scan_port=1;
+            hub_poll_at=now+65u;
+            hub_poll_child(h,now);
+        }
+        break;
+    case HUB_DISABLE:
+        result=hub_request(h,0x23,1,HUB_PORT_ENABLE,hub_port,0);
+        if (result==USBH_OK) {hub_phase=HUB_SCAN;state=CAMERA_USB_WAITING;}
+        else if (result!=USBH_BUSY) {hub_failed=true;state=CAMERA_USB_ERROR;}
+        break;
+    case HUB_CLEAR_CONNECTION:
+        result=hub_request(h,0x23,1,HUB_C_PORT_CONNECTION,hub_port,0);
+        if (result==USBH_OK) hub_phase=HUB_RESET;
+        else if (result!=USBH_BUSY) {hub_phase=HUB_SCAN;state=CAMERA_USB_ERROR;}
+        break;
+    case HUB_RESET:
+        result=hub_request(h,0x23,3,HUB_PORT_RESET,hub_port,0);
+        if (result==USBH_OK) {hub_deadline=now+600u;hub_poll_at=now+55u;hub_phase=HUB_WAIT_RESET;}
+        else if (result!=USBH_BUSY) {hub_phase=HUB_SCAN;state=CAMERA_USB_ERROR;}
+        break;
+    case HUB_WAIT_RESET:
+        if ((int32_t)(now-hub_poll_at)<0) break;
+        result=hub_request(h,0xa3,0,0,hub_port,4);
+        if (result==USBH_BUSY) break;
+        if (result==USBH_OK && (hub_data[0]&0x13u)==3u) {
+            if (hub_data[1]&6u) {hub_phase=HUB_SCAN;state=CAMERA_USB_UNSUPPORTED;}
+            else hub_phase=HUB_CLEAR_RESET;
+        } else if ((int32_t)(now-hub_deadline)>=0) {hub_phase=HUB_SCAN;state=CAMERA_USB_ERROR;}
+        else hub_poll_at=now+15u;
+        break;
+    case HUB_CLEAR_RESET:
+        result=hub_request(h,0x23,1,HUB_C_PORT_RESET,hub_port,0);
+        if (result!=USBH_BUSY) {hub_poll_at=now+20u;hub_phase=HUB_SETTLE;}
+        break;
+    case HUB_SETTLE:
+        if ((int32_t)(now-hub_poll_at)>=0) {
+            if (desired==child_port && request_generation==hub_selection_generation) hub_start_child(h,now);
+            hub_phase=HUB_SCAN;
+        }
+        break;
+    }
+    return USBH_OK;
+}
+
+static USBH_StatusTypeDef hub_requests(USBH_HandleTypeDef *h) {(void)h;return USBH_OK;}
+static USBH_ClassTypeDef hub = {"Hub",9,hub_init,hub_deinit,hub_requests,hub_poll,video_sof,NULL};
 static void host_event(USBH_HandleTypeDef *h, uint8_t event)
 {
     (void)h;
@@ -414,7 +620,7 @@ static bool spi_init(void)
 static void spi_poll(uint32_t now)
 {
     camera_packet_t packet = {0}, response;
-    uint8_t data[8];
+    uint8_t data[CAMERA_LINK_STATUS_HUB_SIZE]={0};
     /* Each exchange <1 ms normally. Reserve SPI for control/status even with no camera. */
     if (!spi_ok || HAL_GPIO_ReadPin(ROBOT_STM_CAMERA_SPI_READY_PORT, ROBOT_STM_CAMERA_SPI_READY_PIN) != GPIO_PIN_SET ||
         now - last_spi < (pending ? 1u : 20u)) return;
@@ -425,7 +631,8 @@ static void spi_poll(uint32_t now)
         packet.frame = frame_sequence;
         packet.offset = sent;
         packet.length = (uint16_t)(left > CAMERA_LINK_PAYLOAD ? CAMERA_LINK_PAYLOAD : left);
-        packet.flags = left == packet.length ? CAMERA_LINK_LAST : 0;
+        packet.flags = (left == packet.length ? CAMERA_LINK_LAST : 0) |
+                       (hub_active && child_port==2 ? CAMERA_LINK_SECOND_PORT : 0);
         packet.data = jpeg + sent;
     } else {
         packet.type = CAMERA_LINK_STATUS;
@@ -434,7 +641,11 @@ static void spi_poll(uint32_t now)
         camera_write_u16(data + 2, mode.height);
         camera_write_u32(data + 4, mode.interval);
         packet.data = data;
-        packet.length = sizeof data;
+        packet.length = 8;
+        if (hub_active) {
+            data[8]=hub_ports;data[9]=hub_connected;data[10]=child_port;
+            packet.frame=hub_selection_generation;packet.length=sizeof data;
+        }
         last_status = now;
     }
     camera_link_encode(tx, &packet);
@@ -446,6 +657,8 @@ static void spi_poll(uint32_t now)
         response.type == CAMERA_LINK_COMMAND && response.length == 0) {
         ++spi_acks;
         enabled = (response.flags & 1u) != 0;
+        requested_port=(response.flags&CAMERA_LINK_SECOND_PORT)?2:1;
+        request_generation=response.frame;
         last_command = now;
         if (packet.type == CAMERA_LINK_FRAME) {
             sent += packet.length;
@@ -467,6 +680,8 @@ void camera_f407_init(void)
 void camera_f407_poll(void)
 {
     if (host_ok) {
+        if (host.gState==HOST_CHECK_CLASS)
+            host.pClass[0]=host.device.CfgDesc.Itf_Desc[0].bInterfaceClass==9?&hub:&video;
         USBH_Process(&host);
         if (host.gState == HOST_ABORT_STATE && state == CAMERA_USB_ENUMERATING)
             state = CAMERA_USB_UNSUPPORTED;

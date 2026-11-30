@@ -12,8 +12,11 @@
 #include "src/rc_ota_image.h"
 #include "ota_ui.h"
 
-#define DUAL_CAMERA_VERSION "0.5.5-dual-usb-spi"
-#if defined(TREE_CAMERA_SPI)
+#define DUAL_CAMERA_VERSION "0.6.0-spi-actuator-test"
+#define STM32_HUB_VERSION "0.6.0-stm32-hub-actuator-test"
+#if defined(TREE_CAMERA_STM32_HUB)
+static const char *FW_VERSION=STM32_HUB_VERSION;
+#elif defined(TREE_CAMERA_SPI)
 static const char *FW_VERSION=DUAL_CAMERA_VERSION;
 #elif defined(TREE_SENSOR_USB)
 static const char *FW_VERSION="0.4.1-usb-pinmap";

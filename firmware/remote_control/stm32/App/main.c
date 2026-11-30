@@ -24,6 +24,74 @@ static const uint16_t pins1[]={ROBOT_MOTOR1_IN1_PIN,ROBOT_MOTOR2_IN1_PIN,ROBOT_M
 static const uint16_t pins2[]={ROBOT_MOTOR1_IN2_PIN,ROBOT_MOTOR2_IN2_PIN,ROBOT_MOTOR3_IN2_PIN,ROBOT_MOTOR4_IN2_PIN};
 static const int signs[]={MOTOR1_SIGN,MOTOR2_SIGN,MOTOR3_SIGN,MOTOR4_SIGN};
 
+#if ROBOT_HAS_UPPER_ACTUATORS
+static uint8_t applied_test;
+static uint16_t applied_test_seq;
+static bool limits_verified;
+static uint16_t limits_released, limits_observed, limits_sample;
+static uint32_t limits_sample_at;
+
+static uint16_t limits_raw(void) {
+    return (HAL_GPIO_ReadPin(ROBOT_LIMIT_LOW_PORT,ROBOT_LIMIT_LOW_PIN)==GPIO_PIN_SET?RC_TEST_LIMIT_LOW:0u) |
+           (HAL_GPIO_ReadPin(ROBOT_LIMIT_HIGH_PORT,ROBOT_LIMIT_HIGH_PIN)==GPIO_PIN_SET?RC_TEST_LIMIT_HIGH:0u);
+}
+
+/* Keep the outputs low when idle. PG6/ENA remains at its existing idle level:
+ * stopping pulse output does not release the motor or claim mechanical holding. */
+static void test_stop_outputs(void) {
+    TIM8->CCMR1=TIM_OCMODE_FORCED_INACTIVE;TIM8->CR1=TIM_CR1_OPM;
+    TIM4->CCMR1=TIM_OCMODE_FORCED_INACTIVE;TIM4->CR1=0;
+    applied_test=RC_TEST_IDLE;
+}
+
+static void test_init(void) {
+    GPIO_InitTypeDef g={0};
+    __HAL_RCC_TIM8_CLK_ENABLE();__HAL_RCC_TIM4_CLK_ENABLE();
+    test_stop_outputs();
+    TIM8->PSC=167;TIM8->ARR=4999;TIM8->CCR1=2500; /* 168 MHz -> 200 Hz, 2.5 ms active */
+    TIM8->CCER=TIM_CCER_CC1E;TIM8->BDTR=TIM_BDTR_MOE;
+    TIM4->PSC=83;TIM4->ARR=19999;TIM4->CCER=TIM_CCER_CC1E; /* 84 MHz -> 50 Hz */
+    g.Mode=GPIO_MODE_AF_PP;g.Pull=GPIO_PULLDOWN;g.Speed=GPIO_SPEED_FREQ_LOW;
+    g.Pin=ROBOT_STEP_PULSE_PIN;g.Alternate=GPIO_AF3_TIM8;HAL_GPIO_Init(ROBOT_STEP_PULSE_PORT,&g);
+    g.Pin=ROBOT_SERVO_PIN;g.Alternate=GPIO_AF2_TIM4;HAL_GPIO_Init(ROBOT_SERVO_PORT,&g);
+}
+
+static void test_outputs(uint32_t now) {
+    uint16_t raw=limits_raw();
+    if(!control.armed) limits_verified=false;
+    if(control.test_mode==RC_TEST_LIMITS && applied_test==RC_TEST_LIMITS && applied_test_seq==control.test_seq) {
+        if(raw!=limits_sample) {limits_sample=raw;limits_sample_at=now;}
+        if((uint32_t)(now-limits_sample_at)>=30u) {
+            limits_observed|=raw^limits_released;
+            if(limits_observed==(RC_TEST_LIMIT_LOW|RC_TEST_LIMIT_HIGH) && raw==limits_released) {
+                limits_verified=true;control.test_mode=RC_TEST_IDLE;
+            }
+        }
+    }
+    if(control.test_mode==RC_TEST_SLIDE_A || control.test_mode==RC_TEST_SLIDE_B) {
+        if(!limits_verified || raw!=limits_released || (applied_test!=RC_TEST_IDLE && applied_test_seq==control.test_seq &&
+                             !(TIM8->CR1&TIM_CR1_CEN))) control.test_mode=RC_TEST_IDLE;
+    }
+    if(applied_test!=RC_TEST_IDLE && (!control.test_mode || applied_test_seq!=control.test_seq))
+        test_stop_outputs();
+    if(!control.test_mode || applied_test!=RC_TEST_IDLE) return;
+    if(control.test_mode==RC_TEST_LIMITS) {
+        limits_verified=false;limits_released=limits_sample=raw;limits_observed=0;limits_sample_at=now;
+    } else if(control.test_mode==RC_TEST_SERVO) {
+        TIM4->CCR1=20000u-control.test_value;TIM4->EGR=TIM_EGR_UG;
+        TIM4->CCMR1=TIM_OCMODE_PWM2;TIM4->CR1=TIM_CR1_CEN;
+    } else {
+        HAL_GPIO_WritePin(ROBOT_STEP_DIRECTION_PORT,ROBOT_STEP_DIRECTION_PIN,
+            control.test_mode==RC_TEST_SLIDE_A?GPIO_PIN_SET:GPIO_PIN_RESET);
+        /* One-pulse mode with repetition counter bounds the total pulses in hardware.
+         * PWM2 holds the line low for DIR setup and returns low at the final update. */
+        TIM8->RCR=control.test_value-1u;TIM8->EGR=TIM_EGR_UG;
+        TIM8->CCMR1=TIM_OCMODE_PWM2;TIM8->CR1=TIM_CR1_OPM|TIM_CR1_CEN;
+    }
+    applied_test=control.test_mode;applied_test_seq=control.test_seq;
+}
+#endif
+
 static void outputs(void) {
     unsigned i;
 #if ROBOT_HAS_UPPER_ACTUATORS
@@ -33,6 +101,8 @@ static void outputs(void) {
     HAL_GPIO_WritePin(ROBOT_IRF2_PORT,ROBOT_IRF2_PIN,(mask&RC_UPPER_PUMP)?GPIO_PIN_SET:GPIO_PIN_RESET);
     HAL_GPIO_WritePin(ROBOT_IRF3_PORT,ROBOT_IRF3_PIN,GPIO_PIN_RESET);
     HAL_GPIO_WritePin(ROBOT_IRF4_PORT,ROBOT_IRF4_PIN,GPIO_PIN_RESET);
+    __HAL_RCC_GPIOC_CLK_ENABLE();__HAL_RCC_TIM8_CLK_ENABLE();__HAL_RCC_TIM4_CLK_ENABLE();
+    test_stop_outputs();
 #endif
     for(i=0;i<4;i++) {
         int value=control.output[i<2?0:1]*signs[i];
@@ -192,12 +262,19 @@ void robot_control_poll(void) {
             uint8_t byte=rx[tail];tail=(uint8_t)((tail+1u)&127u);
             if(rc_feed(&parser,byte,&frame)) {
 #if !ROBOT_HAS_UPPER_ACTUATORS
-                if(frame.type==RC_UPPER) continue;
+                if(frame.type==RC_UPPER || frame.type==RC_ACTUATOR) continue;
+#else
+                if(frame.type==RC_STOP || frame.type==RC_ARM) limits_verified=false;
+                if(frame.type==RC_ACTUATOR && (frame.left==RC_TEST_SLIDE_A || frame.left==RC_TEST_SLIDE_B) &&
+                   (!limits_verified || limits_raw()!=limits_released)) continue;
 #endif
                 rc_control_command(&control,&frame,now);
             }
         }
         rc_control_tick(&control,now);outputs();
+#if ROBOT_HAS_UPPER_ACTUATORS
+        test_outputs(now);
+#endif
         if((uint32_t)(now-last_status)>=100u) {
             last_status=now;frame.type=control.estop?RC_STATUS_ESTOP:
                 (control.armed?RC_STATUS_ARMED:RC_STATUS_DISARMED);
@@ -212,7 +289,15 @@ void robot_control_poll(void) {
             rc_encode(raw,&frame);
             if(!uart_send_frame(raw)) {
                 rc_control_stop(&control,now);outputs();
+                test_outputs(now);
             }
+            frame.type=RC_STATUS_ACTUATOR;frame.seq=control.test_seq;
+            { uint16_t raw=limits_raw();
+              frame.left=applied_test;frame.right=RC_TEST_TAG|RC_TEST_PWM_READY|(raw<<4);
+              if(limits_verified) frame.right|=RC_TEST_SLIDE_READY;
+              if(limits_verified || applied_test==RC_TEST_LIMITS) frame.right|=raw^limits_released;
+            }
+            rc_encode(raw,&frame);(void)uart_send_frame(raw);
 #endif
 #ifdef TREE_F407_UVC
             uint16_t attempts, acks;
@@ -236,6 +321,9 @@ void robot_control_poll(void) {
 
 int main(void) {
     HAL_Init();clock_init();gpio_init();pwm_init();uart_init();
+#if ROBOT_HAS_UPPER_ACTUATORS
+    test_init();
+#endif
     rc_control_init(&control,HAL_GetTick());
     tof_init();
     watchdog.Instance=IWDG;watchdog.Init.Prescaler=IWDG_PRESCALER_64;

@@ -13,6 +13,9 @@ typedef struct {
     uint8_t upper_output, upper_seen;
     uint16_t upper_seq;
     uint32_t last_upper;
+    uint8_t test_mode, test_seen;
+    uint16_t test_seq, test_value;
+    uint32_t test_started;
 } rc_control_t;
 void rc_control_init(rc_control_t *c,uint32_t now);
 void rc_control_stop(rc_control_t *c,uint32_t now);

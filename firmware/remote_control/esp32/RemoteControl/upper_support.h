@@ -5,9 +5,14 @@ static bool upperLive() {
   return ROBOT_HAS_UPPER_ACTUATORS && mcuLive() && seenUpper &&
     (uint32_t)(millis()-lastUpperMCU)<MCU_LEASE_MS;
 }
+static bool testLive() {
+  return ROBOT_HAS_UPPER_ACTUATORS && mcuLive() && seenTest && (uint32_t)(millis()-lastTestMCU)<MCU_LEASE_MS;
+}
+static bool testBusy() {return testPending || mcuTestMode!=RC_TEST_IDLE;}
 static bool upperMaintenanceReady() {
 #if ROBOT_HAS_UPPER_ACTUATORS
-  return upperLive() && !mcuUpperMask && (int32_t)(lastUpperMCU-otaPreparedAt)>=0;
+  return upperLive() && !mcuUpperMask && (int32_t)(lastUpperMCU-otaPreparedAt)>=0 &&
+    (!seenTest || (testLive() && mcuTestMode==RC_TEST_IDLE && (int32_t)(lastTestMCU-otaPreparedAt)>=0));
 #else
   return true;
 #endif
@@ -41,6 +46,48 @@ static bool readUpperRequest(uint8_t &mask) {
   mask=(uint8_t)((mixer?RC_UPPER_MIXER:0u)|(pump?RC_UPPER_PUMP:0u));
   return true;
 }
+static String testJSON() {
+  bool live=testLive();
+  return String("{\"available\":")+(live?"true":"false")+
+    ",\"pending\":"+(testPending?"true":"false")+
+    ",\"mode\":"+(live?String(mcuTestMode):String("null"))+
+    ",\"pwm\":"+((live && (mcuTestFlags&RC_TEST_PWM_READY))?"true":"false")+
+    ",\"slide\":"+((live && (mcuTestFlags&RC_TEST_SLIDE_READY))?"true":"false")+
+    ",\"limit_low\":"+(live?String((mcuTestFlags&RC_TEST_LIMIT_LOW)?"true":"false"):String("null"))+
+    ",\"limit_high\":"+(live?String((mcuTestFlags&RC_TEST_LIMIT_HIGH)?"true":"false"):String("null"))+
+    ",\"low_pin_high\":"+(live?String((mcuTestFlags&RC_TEST_RAW_LOW_HIGH)?"true":"false"):String("null"))+
+    ",\"high_pin_high\":"+(live?String((mcuTestFlags&RC_TEST_RAW_HIGH_HIGH)?"true":"false"):String("null"))+"}";
+}
+
+static void handleActuatorTest() {
+  if(otaLocked) {reply(423,"{\"error\":\"firmware maintenance lock\"}");return;}
+  long t,s,mode,value,confirmed;
+  if(!numberArg("token",1,2147483647L,t) || !numberArg("seq",1,2147483647L,s) ||
+     !numberArg("mode",RC_TEST_SLIDE_A,RC_TEST_LIMITS,mode)) {
+    reply(400,"{\"error\":\"invalid test request\"}");return;
+  }
+  bool servo=mode==RC_TEST_SERVO;
+  bool limits=mode==RC_TEST_LIMITS;
+  if(!numberArg("value",servo?RC_TEST_SERVO_MIN_US:limits?0:1,servo?RC_TEST_SERVO_MAX_US:limits?0:RC_TEST_MAX_STEPS,value) ||
+     (servo && !numberArg("pwm_confirmed",1,1,confirmed))) {
+    reply(400,"{\"error\":\"test value out of range or PWM servo not confirmed\"}");return;
+  }
+  if(!token || (uint32_t)t!=token || (uint32_t)s<=lastWebSeq ||
+     (uint32_t)(millis()-lastPC)>=PC_LEASE_MS || !testLive() || !upperLive() || !mcuArmed || mcuEstop || awaitingArm) {
+    reply(409,"{\"error\":\"arm and connect compatible STM32 firmware first\"}");return;
+  }
+  if(testBusy() || leftDuty || rightDuty || mcuLeft || mcuRight || upperMask || mcuUpperMask) {
+    reply(409,"{\"error\":\"stop chassis and switch both loads off before jogging\"}");return;
+  }
+  if((servo && !(mcuTestFlags&RC_TEST_PWM_READY)) ||
+     (!servo && !limits && (!(mcuTestFlags&RC_TEST_SLIDE_READY) || (mcuTestFlags&(RC_TEST_LIMIT_LOW|RC_TEST_LIMIT_HIGH))))) {
+    reply(409,"{\"error\":\"test unavailable or slide limit active\"}");return;
+  }
+  lastPC=millis();lastWebSeq=(uint32_t)s;
+  sendFrame(RC_DRIVE);sendUpper();
+  pendingTestSeq=sendFrame(RC_ACTUATOR,(int16_t)mode,(int16_t)value);testQueuedAt=lastPC;testPending=true;
+  reply(202,"{\"accepted\":true}");
+}
 static void handleUpper() {
   if(otaLocked) {reply(423,"{\"error\":\"firmware maintenance lock\"}");return;}
   long t,s;uint8_t mask=0;
@@ -56,6 +103,7 @@ static void handleUpper() {
      !mcuArmed || awaitingArm || !upperLive()) {
     stopAll();reply(409,"{\"error\":\"arm and connect compatible STM32 firmware first\"}");return;
   }
+  if(mask && testBusy()) {reply(409,"{\"error\":\"actuator test in progress\"}");return;}
   lastPC=millis();lastWebSeq=(uint32_t)s;upperMask=mask;
   sendFrame(RC_DRIVE,leftDuty,rightDuty);sendUpper();
   reply(202,String("{\"accepted\":true,\"requested_mask\":")+String(upperMask)+"}");

@@ -140,4 +140,35 @@ static void upper_tests(void) {
     assert(rc_control_command(&c,&f,4100) && c.upper_output==RC_UPPER_PUMP && c.armed);
     puts("PASS upper: CH1/CH2 masks, pump on/off/on, command order, safety leases, stop and rollover");
 }
-int main(void) {protocol_tests();control_tests();reverse_tests();sensor_frame_tests();upper_tests();puts("All core tests passed.");return 0;}
+static void actuator_tests(void) {
+    rc_control_t c;
+    rc_frame_t test=frame(RC_ACTUATOR,RC_TEST_SERVO,1500);
+    rc_frame_t zero=frame(RC_DRIVE,0,0);
+    rc_frame_t drive=frame(RC_DRIVE,100,100),pump=frame(RC_UPPER,RC_UPPER_PUMP,0);
+    rc_control_init(&c,0);
+    assert(!rc_control_command(&c,&test,0));
+    arm(&c,0);
+    assert(rc_control_command(&c,&pump,1));
+    assert(!rc_control_command(&c,&test,2));
+    arm(&c,10);
+    assert(rc_control_command(&c,&drive,11));
+    assert(!rc_control_command(&c,&test,12));
+    assert(rc_control_command(&c,&zero,13));
+    test.right=1399;assert(!rc_control_command(&c,&test,14));
+    test.right=1500;assert(rc_control_command(&c,&test,15));
+    assert(!rc_control_command(&c,&drive,16));assert(!rc_control_command(&c,&pump,17));
+    assert(rc_control_command(&c,&zero,250));assert(rc_control_command(&c,&zero,500));
+    rc_control_tick(&c,614);assert(c.test_mode==RC_TEST_SERVO);
+    rc_control_tick(&c,615);assert(c.test_mode==RC_TEST_IDLE && c.armed);
+    assert(!rc_control_command(&c,&test,616)); /* A replay cannot restart after completion. */
+    test.seq++;test.left=RC_TEST_SLIDE_A;test.right=RC_TEST_MAX_STEPS+1;
+    assert(!rc_control_command(&c,&test,617));
+    test.right=200;assert(rc_control_command(&c,&test,618));
+    rc_control_estop(&c,1,619);assert(c.test_mode==RC_TEST_IDLE && !c.armed);
+    rc_control_estop(&c,0,620);arm(&c,620);
+    test.left=RC_TEST_LIMITS;test.right=0;
+    assert(rc_control_command(&c,&test,621));
+    rc_control_tick(&c,920);assert(c.test_mode==RC_TEST_IDLE && !c.armed);
+    puts("PASS actuator: pulse bounds, replay, timed PWM, drive/pump exclusion, emergency stop and lease loss");
+}
+int main(void) {protocol_tests();control_tests();reverse_tests();sensor_frame_tests();upper_tests();actuator_tests();puts("All core tests passed.");return 0;}

@@ -1,4 +1,4 @@
-"""Reuse the local ST HAL/CMSIS/startup, not the restricted vendor application.
+"""Prepare the checked-in Keil project and optionally the ESP32 sketch.
 
 Python 3, standard library only. Does not modify any original hardware material.
 """
@@ -15,7 +15,6 @@ from urllib.request import urlopen
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = ROOT.parents[1]
 HAL_NAMES = ["stm32f4xx_hal", "stm32f4xx_hal_cortex", "stm32f4xx_hal_gpio",
              "stm32f4xx_hal_rcc", "stm32f4xx_hal_rcc_ex", "stm32f4xx_hal_flash",
              "stm32f4xx_hal_flash_ex", "stm32f4xx_hal_pwr", "stm32f4xx_hal_pwr_ex",
@@ -186,7 +185,15 @@ def prepare_sketch():
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--materials", type=Path, default=REPO/"硬件资料")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--keil-only", action="store_true", help="prepare the checked-in Keil project without generating ESP32 files")
+    mode.add_argument("--materials", type=Path, help="regenerate from a local ALIENTEK materials directory")
     p.add_argument("--usb-host-archive", type=Path, help="offline copy of the pinned ST USB Host v3.5.1 ZIP")
     args = p.parse_args()
-    prepare(args.materials, args.usb_host_archive)
+    if args.materials is not None:
+        prepare(args.materials, args.usb_host_archive)
+    else:
+        prepare_usb_host(ROOT/"stm32/.vendor", args.usb_host_archive)
+        print("Keil project ready: stm32/RemoteControl.uvprojx (V4.2 target: RemoteControl_PCB_V2)")
+        if not args.keil_only:
+            prepare_sketch()

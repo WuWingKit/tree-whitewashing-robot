@@ -26,14 +26,18 @@ static uint8_t upperMask=0,mcuUpperMask=0;
 static uint32_t lastUpperMCU=0;
 static uint16_t mcuUpperSeq=0;
 static bool seenUpper=false;
+static uint32_t lastTestMCU=0,testQueuedAt=0;
+static uint16_t mcuTestFlags=0,pendingTestSeq=0;
+static uint8_t mcuTestMode=0;
+static bool seenTest=false,testPending=false;
 static void receiveSTM();
 
-static void sendFrame(uint8_t type,int16_t l=0,int16_t r=0) {
+static uint16_t sendFrame(uint8_t type,int16_t l=0,int16_t r=0) {
   rc_frame_t f={type,++txSeq,l,r};uint8_t bytes[RC_FRAME_SIZE];
-  rc_encode(bytes,&f);stm.write(bytes,sizeof(bytes));
+  rc_encode(bytes,&f);stm.write(bytes,sizeof(bytes));return f.seq;
 }
 static void stopAll() {
-  token=0;awaitingArm=false;leftDuty=rightDuty=0;upperMask=0;sendFrame(RC_STOP);
+  token=0;awaitingArm=false;leftDuty=rightDuty=0;upperMask=0;testPending=false;sendFrame(RC_STOP);
 }
 static bool mcuLive() {return seenMCU && (uint32_t)(millis()-lastMCU)<MCU_LEASE_MS;}
 static void reply(int code,const String &body) {
@@ -79,6 +83,7 @@ static void handleDrive() {
     stopAll();reply(409,"{\"error\":\"not armed; release controls and arm again\"}");return;
   }
   if(requestedUpper && !upperLive()) {stopAll();reply(503,"{\"error\":\"upper-control STM32 firmware offline or incompatible\"}");return;}
+  if((l || r || requestedUpper) && testBusy()) {reply(409,"{\"error\":\"actuator test in progress\"}");return;}
   lastPC=now;lastWebSeq=(uint32_t)s;leftDuty=(int16_t)l;rightDuty=(int16_t)r;
   upperMask=requestedUpper;
   sendFrame(RC_DRIVE,leftDuty,rightDuty);
@@ -91,7 +96,7 @@ static void handleStatus() {
     ",\"owner\":"+(token?"true":"false")+",\"left\":"+String(mcuLeft)+
     ",\"right\":"+String(mcuRight)+",\"version\":\""+FW_VERSION+
     "\",\"maintenance\":"+(otaLocked?"true":"false")+",\"uart_bytes\":"+String(uartBytes)+
-    ",\"uart_frames\":"+String(uartFrames)+",\"upper\":"+upperJSON()+",\"tof\":"+sensorRangeJSON()+"}");
+    ",\"uart_frames\":"+String(uartFrames)+",\"upper\":"+upperJSON()+",\"actuator_test\":"+testJSON()+",\"tof\":"+sensorRangeJSON()+"}");
 }
 void setup() {
   Serial.begin(115200);
@@ -102,6 +107,7 @@ void setup() {
   server.on("/api/arm",HTTP_POST,handleArm);
   server.on("/api/drive",HTTP_POST,handleDrive);
   server.on("/api/upper",HTTP_POST,handleUpper);
+  server.on("/api/actuator/test",HTTP_POST,handleActuatorTest);
   /* Any AP client may stop; stopping never requires an ownership token. */
   server.on("/api/stop",HTTP_POST,[](){stopAll();reply(200,"{\"stopped\":true}");});
   server.on("/api/status",HTTP_GET,handleStatus);
@@ -119,6 +125,10 @@ static void receiveSTM() {
     if(!rc_feed(&parser,byte,&f)) continue;
     uartFrames++;
     sensorReceive(f);
+    if(f.type==RC_STATUS_ACTUATOR && (f.right&0xff00)==RC_TEST_TAG && f.left>=0 && f.left<=RC_TEST_LIMITS) {
+      seenTest=true;lastTestMCU=millis();mcuTestFlags=(uint16_t)f.right;mcuTestMode=(uint8_t)f.left;
+      if(testPending && f.seq==pendingTestSeq) testPending=false;
+    }
     if(f.type==RC_STATUS_UPPER && f.right==RC_UPPER_STATUS_TAG && f.left>=0 && f.left<=3) {
       seenUpper=true;lastUpperMCU=millis();mcuUpperMask=(uint8_t)f.left;mcuUpperSeq=f.seq;
     }
@@ -134,6 +144,7 @@ void loop() {
   uint32_t now=millis();
   if(token && ((uint32_t)(now-lastPC)>=PC_LEASE_MS || !mcuLive() || mcuEstop ||
      (!mcuArmed && !awaitingArm) || (upperMask && !upperLive()) ||
+     (testBusy() && !testLive()) || (testPending && (uint32_t)(now-testQueuedAt)>=400u) ||
      (awaitingArm && (uint32_t)(now-armedAt)>250u))) stopAll();
   if((uint32_t)(now-lastRelay)>=50u) {
     lastRelay=now;

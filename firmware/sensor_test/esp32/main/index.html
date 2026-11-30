@@ -3,8 +3,8 @@
 <style>body{font:16px system-ui;max-width:1000px;margin:28px auto;padding:0 18px;background:#f2f6f5;color:#173a34}section{background:white;padding:18px;margin:16px 0;border-radius:12px}button,select{padding:9px;margin:5px}img{max-width:100%;min-height:80px}pre{white-space:pre-wrap}small{color:#52665f}</style>
 <h1>摄像头与测距模块测试</h1><p>本页用于摄像头和 ToF 联调。</p>
 <section><h2>测距 · 毫米</h2><div id="tof">等待 STM32…</div><small>无效或超时显示“—”，不会用零值代替。测试从距目标 30–100 mm 开始。</small></section>
-<section><h2>相机画面</h2><div id="cam"></div><button onclick="stop()">停止采集</button><p id="message"></p><div id="view0" hidden><img id="preview0" alt="相机 1" hidden><p id="imageState0"></p></div><div id="view1" hidden><img id="preview1" alt="相机 2" hidden><p id="imageState1"></p></div></section>
-<section><h2>USB 与 SPI 诊断</h2><pre id="usbState">等待 USB 主机诊断…</pre><small>选择 MJPEG 或 YUY2 灰度预览后，确认帧数持续增加，遮挡镜头时画面随之变化。</small></section>
+<section><h2>相机画面</h2><p id="cameraMode"></p><div id="cam"></div><button onclick="stop()">停止采集</button><p id="message"></p><div id="view0" hidden><img id="preview0" alt="相机 1" hidden><p id="imageState0"></p></div><div id="view1" hidden><img id="preview1" alt="相机 2" hidden><p id="imageState1"></p></div></section>
+<section><h2>USB 连接诊断</h2><pre id="usbState">等待 USB 主机诊断…</pre><small>选择 MJPEG 或 YUY2 灰度预览后，确认帧数持续增加，遮挡镜头时画面随之变化。</small></section>
 <section><h2>状态与诊断</h2><pre id="raw"></pre></section>
 <script>
 let dual=false,lastSignature='';
@@ -14,17 +14,53 @@ const $=id=>document.getElementById(id);
 function show(id,enabled){let p=previews[id];p.enabled=enabled;p.seq=null;p.epoch++;$('view'+id).hidden=!enabled;let img=$('preview'+id),old=img.getAttribute('src');img.hidden=true;img.removeAttribute('src');if(old?.startsWith('blob:'))URL.revokeObjectURL(old);$('imageState'+id).textContent=enabled?'等待第一帧…':'';}
 async function start(id){let f=$('f'+id).value;try{let r=await fetch('/api/camera/select?id='+id+'&format='+f,{method:'POST'});$('message').textContent=await r.text();if(r.ok){if(!dual)show(1-id,false);show(id,true);}}catch(e){$('message').textContent=e.message}}
 async function stop(){show(0,false);show(1,false);try{let r=await fetch('/api/camera/stop',{method:'POST'});$('message').textContent=r.ok?'已请求停止':await r.text();}catch(e){$('message').textContent=e.message;}}
+function deviceLine(d){
+ const id=n=>n.toString(16).toUpperCase().padStart(4,'0');
+ const type=d.video_interface?'UVC 相机':d.hub_interface?'Hub':'其他设备';
+ const endpoints=d.video_interface?` · 等时包 ${d.video_iso_min_packet||'—'}–${d.video_iso_max_packet||'—'} B${d.video_bulk_in?' · 有批量端点':''}`:'';
+ return `地址 ${d.address} · ${id(d.vid)}:${id(d.pid)} · ${type}${endpoints}`+
+  (d.video_iso_exceeds_host?' · 等时端点超过 S3 的 596 B 上限':'');
+}
 async function status(){try{let r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw Error(r.status);let d=await r.json();
-for(const c of d.cameras)startErrors[c.id]=c.selected>=0&&!c.streaming&&c.error?.startsWith('ESP_ERR')?c.error:null;
+for(const c of d.cameras)startErrors[c.id]=c.start_failed||c.selected>=0&&!c.streaming&&c.error?.startsWith('ESP_ERR')?c.error:null;
 $('tof').textContent=d.tof.map(x=>'ToF '+x.id+': '+(x.valid?x.mm+' mm':'—')+' [状态 '+x.status+']').join('　');
 dual=d.camera_mode==='usb_and_stm32_spi';
-if(d.usb){let u=d.usb,remote=d.cameras.find(c=>c.source==='stm32-spi');$('usbState').textContent=`ESP32 USB：D− GPIO${u.d_minus_gpio} / D+ GPIO${u.d_plus_gpio}\nUSB 根端口：${u.root_connected?'已检测连接':'未检测连接'} / 枚举设备数：${u.enumerated_devices}\n`+u.devices.map(x=>`地址 ${x.address} · VID ${x.vid.toString(16)} / PID ${x.pid.toString(16)} · ${x.video_interface?'摄像头接口':x.hub_interface?'Hub':'其他设备'}`).join('\n')+(remote?`\nSTM32 相机：SPI ${remote.spi_online?'在线':'离线'} / ${remote.error} / ${remote.frames} 帧\nESP32 收到 SPI 事务 ${remote.spi_transfers??'—'}，无效包 ${remote.bad_frames}`:'');}else{$('usbState').textContent='当前固件未提供 USB 总线诊断';}
+const stmHub=d.camera_mode==='stm32_usb_hub';
+$('cameraMode').textContent=stmHub?'两台相机接 Hub 的 1、2 号下行口。STM32 USB2 采集，SPI 转发到 ESP32，每次预览一路。':dual?'两路相机分接 ESP32 和 STM32。':'同一 USB 主机，每次采集一路。';
+const remote=d.cameras.find(c=>c.source==='stm32-spi');
+if(stmHub){
+ $('usbState').textContent=`STM32 USB2：PA11 D− / PA12 D+\nSPI ${remote?.spi_online?'在线':'离线'} · ${remote?.hub_detected?`Hub 已识别，共 ${remote.hub_ports||'待查'} 个下行口`:'等待 USB Hub'}\n`+
+  d.cameras.map(c=>`端口 ${c.hub_port}：${c.present?'已连接':'未检测到相机'} / ${c.error} / ${c.frames} 帧`).join('\n');
+}else if(d.usb){let u=d.usb;$('usbState').textContent=`ESP32 USB：D− GPIO${u.d_minus_gpio} / D+ GPIO${u.d_plus_gpio}\nUSB 根端口：${u.root_connected?'已检测连接':'未检测连接'} / 枚举设备数：${u.enumerated_devices}\n`+u.devices.map(deviceLine).join('\n')+(remote?`\nSTM32 相机：SPI ${remote.spi_online?'在线':'离线'} / ${remote.error} / ${remote.frames} 帧\nESP32 收到 SPI 事务 ${remote.spi_transfers??'—'}，无效包 ${remote.bad_frames}`:'');}else{$('usbState').textContent='当前固件未提供 USB 总线诊断';}
 if(d.stm32_camera_diag){
  const x=d.stm32_camera_diag, states=['等待连接','枚举中','已就绪','采集中','无兼容格式','USB 错误'];
  $('usbState').textContent+=`\nSTM32 USB：${x.usb_host_init?(x.usb_attached?'检测到设备':'未检测到设备'):'Host 初始化失败'} / ${states[x.usb_state]??x.usb_state}\nSTM32 SPI：${x.spi_init?'已初始化':'初始化失败'} / READY ${x.ready_in?'高':'低'} / 发送 ${x.spi_attempts} / 有效回复 ${x.spi_acks}`;
 }
-let signature=JSON.stringify([dual,...d.cameras.map(x=>[x.id,x.present,x.usb_address,x.formats,x.error,x.advertised_modes])]);
-if(signature!==lastSignature){lastSignature=signature;$('cam').replaceChildren();for(let c of d.cameras){let row=document.createElement('div');row.append((dual?(c.id===0?'相机 1 · ESP32 USB':'相机 2 · STM32 USB / SPI'):'摄像头 '+c.id)+'：'+(c.present?'已连接':'未就绪'));if(c.present&&!c.formats.length)row.append('，已枚举 '+(c.advertised_modes??0)+' 种模式，可预览的格式为 0');if(c.present&&c.formats.length){let select=document.createElement('select');select.id='f'+c.id;let best=0,bestArea=0;for(let f of c.formats){let o=document.createElement('option');o.value=f.index;o.textContent=f.width+'×'+f.height+' '+(f.encoding==='YUY2'?'YUY2 灰度':(f.encoding||'MJPEG'))+'（'+(f.preview_fps??f.default_fps).toFixed(1)+' fps）';select.append(o);let a=f.width*f.height;if(f.encoding!=='YUY2'&&f.width<=640&&f.height<=480&&a>bestArea){best=f.index;bestArea=a}}select.value=best;row.append(select);let b=document.createElement('button');b.textContent='采集此路';b.disabled=!c.formats.length;b.onclick=()=>start(c.id);row.append(b)}$('cam').append(row)}}
+let signature=JSON.stringify([dual,stmHub,...d.cameras.map(x=>[x.id,x.present,x.usb_address,x.formats,x.error,x.advertised_modes])]);
+if(signature!==lastSignature){
+ lastSignature=signature;$('cam').replaceChildren();
+ for(const c of d.cameras){
+  const row=document.createElement('div');
+  const name=dual?(c.id===0?'相机 1 · ESP32 USB':'相机 2 · STM32 USB / SPI'):`相机 ${c.id+1}`;
+  row.append(`${name}：${c.present?'已连接':'未就绪'}`);
+  if(!c.present&&!dual&&previews[c.id]?.enabled)show(c.id,false);
+  if(c.present&&!c.formats.length)row.append(`，已枚举 ${c.advertised_modes??0} 种模式，可预览的格式为 0`);
+  if(c.present&&c.formats.length){
+   const select=document.createElement('select');select.id='f'+c.id;
+   let best=0,bestArea=0;
+   for(const f of c.formats){
+    const o=document.createElement('option');o.value=f.index;
+   o.textContent=f.width&&f.height?`${f.width}×${f.height} ${f.encoding==='YUY2'?'YUY2 灰度':f.encoding||'MJPEG'}（${(f.preview_fps??f.default_fps).toFixed(1)} fps）`:'自动协商 MJPEG';
+    select.append(o);
+    const area=f.width*f.height;
+    if(f.encoding!=='YUY2'&&f.width<=640&&f.height<=480&&area>bestArea){best=f.index;bestArea=area;}
+   }
+   select.value=best;row.append(select);
+   const button=document.createElement('button');button.textContent='采集此路';button.onclick=()=>start(c.id);row.append(button);
+  }
+  $('cam').append(row);
+ }
+}
 $('raw').textContent=JSON.stringify(d,null,2);
 }catch(e){$('raw').textContent='连接中断：'+e.message;$('tof').textContent='数据已过期';$('usbState').textContent='USB 状态已过期';}finally{setTimeout(status,500)}}
 async function image(id){

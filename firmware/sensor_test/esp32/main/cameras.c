@@ -78,6 +78,7 @@ static void observe_address(uint8_t address) {
    offset+=p[offset];
   }
  }
+ o.hub_interface=o.hub_interface || o.device_class==9;
  xSemaphoreTake(lock,portMAX_DELAY);observed[slot]=o;xSemaphoreGive(lock);
  ESP_LOGI(TAG,"USB enumerated addr=%u VID=%04x PID=%04x class=%u video=%u hub=%u",
   address,o.vid,o.pid,o.device_class,o.video_interface,o.hub_interface);
@@ -124,7 +125,10 @@ cJSON *usb_diagnostics_json(void) {
  cJSON_AddNumberToObject(o,"pcb_camera_ports",ROBOT_CAMERA_USB_PORT_COUNT);
  cJSON_AddBoolToObject(o,"external_hub_required_for_two_cameras",ROBOT_CAMERA_USB_EXTERNAL_HUB_REQUIRED);
  cJSON_AddBoolToObject(o,"independent_usb_gpio_ports",false);
-#ifdef TREE_CAMERA_SPI
+#if defined(TREE_CAMERA_STM32_HUB)
+ cJSON_AddStringToObject(o,"wiring","Hub -> STM32 USB2 PA11/PA12 -> SPI -> ESP32");
+ cJSON_AddStringToObject(o,"camera_numbering","0=hub port 1; 1=hub port 2");
+#elif defined(TREE_CAMERA_SPI)
  cJSON_AddStringToObject(o,"wiring","CAM1 -> ESP32 USB; CAM2 -> STM32 USB -> SPI -> ESP32");
  cJSON_AddStringToObject(o,"camera_numbering","0=ESP32 USB; 1=STM32 USB over SPI");
 #else
@@ -147,6 +151,9 @@ cJSON *usb_diagnostics_json(void) {
    cJSON_AddNumberToObject(v,"video_iso_min_packet",d->video_iso_min);
    cJSON_AddNumberToObject(v,"video_iso_max_packet",d->video_iso_max);
    cJSON_AddBoolToObject(v,"video_bulk_in",d->video_bulk_in);
+   /* True only if every advertised video ISO endpoint exceeds the S3 FS cap
+    * and there is no bulk alternative. False does not certify a camera mode. */
+   cJSON_AddBoolToObject(v,"video_iso_exceeds_host",d->video_iso_min>596 && !d->video_bulk_in);
   }
  }
  xSemaphoreGive(lock);return o;
@@ -259,6 +266,12 @@ static void manager_task(void *arg) {
    }
    continue;
   }
+  if(cmd.type==2) {
+   xSemaphoreTake(lock,portMAX_DELAY);
+   bool same_device=cams[cmd.id].present && cams[cmd.id].addr==cmd.addr;
+   xSemaphoreGive(lock);
+   if(!same_device) continue;
+  }
   /* Sequential acquisition: complete closure before opening the other camera. */
   esp_err_t closed=ESP_OK;
   for(int i=0;i<LOCAL_CAMERAS;i++) if(close_camera(&cams[i])!=ESP_OK) closed=ESP_FAIL;
@@ -304,6 +317,12 @@ void cameras_init(void) {
  ESP_ERROR_CHECK(uvc_host_install(&driver));
 }
 cJSON *cameras_json(void) {
+#ifdef TREE_CAMERA_STM32_HUB
+ cJSON *a=cJSON_CreateArray();
+ cJSON_AddItemToArray(a,camera_spi_status(0));
+ cJSON_AddItemToArray(a,camera_spi_status(1));
+ return a;
+#else
  cJSON *a=cJSON_CreateArray();xSemaphoreTake(lock,portMAX_DELAY);
  for(int i=0;i<LOCAL_CAMERAS;i++) {
   camera_t *c=&cams[i];cJSON *o=cJSON_CreateObject();cJSON_AddItemToArray(a,o);
@@ -327,22 +346,29 @@ cJSON *cameras_json(void) {
  }
  xSemaphoreGive(lock);
 #ifdef TREE_CAMERA_SPI
- cJSON_AddItemToArray(a,camera_spi_status());
+ cJSON_AddItemToArray(a,camera_spi_status(1));
 #endif
  return a;
+#endif
 }
 esp_err_t cameras_select(int id,int format) {
-#ifdef TREE_CAMERA_SPI
- if(id==1 && format==0) { camera_spi_select(true); return ESP_OK; }
+#if defined(TREE_CAMERA_STM32_HUB)
+ if((id!=0 && id!=1) || format!=0) return ESP_ERR_INVALID_ARG;
+ camera_spi_select(true,(unsigned)id);return ESP_OK;
+#elif defined(TREE_CAMERA_SPI)
+ if(id==1 && format==0) { camera_spi_select(true,0); return ESP_OK; }
 #endif
  if(id<0 || id>=LOCAL_CAMERAS || format<0) return ESP_ERR_INVALID_ARG;
- xSemaphoreTake(lock,portMAX_DELAY);bool valid=cams[id].present && format<cams[id].count;xSemaphoreGive(lock);
+ xSemaphoreTake(lock,portMAX_DELAY);
+ bool valid=cams[id].present && format<cams[id].count;
+ uint8_t address=cams[id].addr;
+ xSemaphoreGive(lock);
  if(!valid) return ESP_ERR_INVALID_ARG;
- command_t c={.type=2,.id=id,.format=format};return xQueueSend(commands,&c,0)==pdTRUE?ESP_OK:ESP_ERR_TIMEOUT;
+ command_t c={.type=2,.id=id,.format=format,.addr=address};return xQueueSend(commands,&c,0)==pdTRUE?ESP_OK:ESP_ERR_TIMEOUT;
 }
 esp_err_t cameras_stop(void) {
 #ifdef TREE_CAMERA_SPI
- camera_spi_select(false);
+ camera_spi_select(false,0);
 #endif
  command_t c={.type=3};return xQueueSend(commands,&c,0)==pdTRUE?ESP_OK:ESP_ERR_TIMEOUT;
 }
@@ -359,8 +385,10 @@ bool cameras_idle(void) {
 esp_err_t cameras_jpeg(httpd_req_t *req,int id) {
  httpd_resp_set_hdr(req,"Access-Control-Allow-Origin","*");
  httpd_resp_set_hdr(req,"Access-Control-Expose-Headers","X-Frame-Seq, X-Frame-Age-Ms");
-#ifdef TREE_CAMERA_SPI
- if(id==1) return camera_spi_jpeg(req);
+#if defined(TREE_CAMERA_STM32_HUB)
+ if(id==0 || id==1) return camera_spi_jpeg(req,(unsigned)id);
+#elif defined(TREE_CAMERA_SPI)
+ if(id==1) return camera_spi_jpeg(req,0);
 #endif
  if(id<0 || id>=LOCAL_CAMERAS) return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"invalid id");
  uint8_t *copy=heap_caps_malloc(JPEG_CAP,MALLOC_CAP_SPIRAM);

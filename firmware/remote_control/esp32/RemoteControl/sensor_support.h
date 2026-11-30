@@ -58,7 +58,9 @@ static void sensorRoutes() {
 #endif
  server.on("/api/sensors/status",HTTP_GET,[](){
   String json=String("{\"firmware\":\"")+FW_VERSION+"\",\"stm32_online\":"+(mcuLive()?"true":"false")+
-#ifdef TREE_CAMERA_SPI
+#if defined(TREE_CAMERA_STM32_HUB)
+   ",\"motor_control_enabled\":true,\"camera_mode\":\"stm32_usb_hub\",\"tof\":"+sensorRangeJSON()+",\"cameras\":";
+#elif defined(TREE_CAMERA_SPI)
    ",\"motor_control_enabled\":true,\"camera_mode\":\"usb_and_stm32_spi\",\"tof\":"+sensorRangeJSON()+",\"cameras\":";
 #else
    ",\"motor_control_enabled\":true,\"camera_mode\":\"one_stream_at_a_time\",\"tof\":"+sensorRangeJSON()+",\"cameras\":";

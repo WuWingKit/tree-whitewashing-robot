@@ -1,6 +1,5 @@
 stm32/.vendor/
 stm32/build/
-stm32/RemoteControl.uvprojx
 stm32/*.uvoptx
 stm32/*.uvguix.*
 esp32/RemoteControl/src/rc_protocol.c

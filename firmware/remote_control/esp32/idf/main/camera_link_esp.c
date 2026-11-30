@@ -18,10 +18,13 @@ static SemaphoreHandle_t lock;
 static uint8_t *completed, *assembling;
 static size_t frame_len, partial;
 static uint16_t frame_id, width, height;
-static uint32_t interval, frames, bad_packets, transfers;
+static uint32_t interval, frames[2], bad_packets, transfers;
 static int64_t frame_ms, link_ms, state_ms, stop_ms;
 static camera_usb_state_t usb_state;
 static bool enabled, ever_received;
+static bool hub_detected;
+static uint8_t selected_slot, hub_ports, port_mask, active_port;
+static uint16_t command_generation, status_generation;
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 static void spi_ready(spi_slave_transaction_t *t)
@@ -36,7 +39,8 @@ static void spi_done(spi_slave_transaction_t *t)
 }
 static void consume_frame(const camera_packet_t *p, int64_t now)
 {
-    if (!enabled) { partial = 0; return; }
+    if (!enabled || (hub_detected && (status_generation!=command_generation ||
+        active_port!=selected_slot+1u || (!!(p->flags&CAMERA_LINK_SECOND_PORT))!=selected_slot))) { partial = 0; return; }
     if (p->offset == 0) { partial = 0; frame_id = p->frame; }
     if (p->frame != frame_id || p->offset != partial || !p->length ||
         p->length > CAMERA_LINK_MAX_JPEG - partial) {
@@ -48,7 +52,7 @@ static void consume_frame(const camera_packet_t *p, int64_t now)
         if (camera_is_jpeg(assembling, partial)) {
             uint8_t *old = completed;
             completed = assembling; assembling = old;
-            frame_len = partial; frame_ms = now; ++frames;
+            frame_len = partial; frame_ms = now; ++frames[selected_slot];
         } else ++bad_packets;
         partial = 0;
     }
@@ -58,7 +62,8 @@ static void receiver(void *arg)
     (void)arg;
     for (;;) {
         xSemaphoreTake(lock, portMAX_DELAY);
-        camera_packet_t command = {.type = CAMERA_LINK_COMMAND, .flags = enabled};
+        camera_packet_t command = {.type=CAMERA_LINK_COMMAND,
+            .flags=(enabled?1u:0u)|(selected_slot?CAMERA_LINK_SECOND_PORT:0u),.frame=command_generation};
         xSemaphoreGive(lock);
         camera_link_encode(spi_tx, &command);
         spi_slave_transaction_t t = {
@@ -73,13 +78,19 @@ static void receiver(void *arg)
             ++bad_packets; partial = 0;
         } else {
             ever_received = true; link_ms = now;
-            if (p.type == CAMERA_LINK_STATUS && p.length == 8 && p.flags <= CAMERA_USB_ERROR) {
+            if (p.type == CAMERA_LINK_STATUS && (p.length == 8 || p.length == CAMERA_LINK_STATUS_HUB_SIZE) && p.flags <= CAMERA_USB_ERROR) {
                 usb_state = (camera_usb_state_t)p.flags;
                 state_ms = now;
                 width = camera_read_u16(p.data);
                 height = camera_read_u16(p.data + 2);
                 interval = camera_read_u32(p.data + 4);
-                if (usb_state != CAMERA_USB_STREAMING) partial = 0;
+                hub_detected = p.length == CAMERA_LINK_STATUS_HUB_SIZE;
+                hub_ports = hub_detected ? p.data[8] : 0;
+                port_mask = hub_detected ? (p.data[9]&3u) : 0;
+                active_port = hub_detected ? p.data[10] : 1;
+                status_generation = p.frame;
+                if (usb_state != CAMERA_USB_STREAMING || (hub_detected && active_port!=selected_slot+1u))
+                    partial=frame_len=0;
             } else if (p.type == CAMERA_LINK_FRAME) {
                 consume_frame(&p, now);
             }
@@ -112,11 +123,13 @@ void camera_spi_init(void)
     ESP_ERROR_CHECK(xTaskCreate(receiver, "camera_spi", 4096, NULL, 6, NULL) == pdPASS
                     ? ESP_OK : ESP_ERR_NO_MEM);
 }
-void camera_spi_select(bool value)
+void camera_spi_select(bool value, unsigned slot)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
-    if (enabled != value) {
+    if (enabled != value || (value && (hub_detected || selected_slot!=slot))) {
         enabled = value;
+        selected_slot=(uint8_t)slot;
+        ++command_generation;
         partial = frame_len = 0;
         if (!value) stop_ms = now_ms();
     }
@@ -130,49 +143,61 @@ bool camera_spi_idle(void)
     xSemaphoreGive(lock);
     return idle;
 }
-cJSON *camera_spi_status(void)
+cJSON *camera_spi_status(int id)
 {
     static const char *states[] = {"waiting for camera", "enumerating", "ready", "streaming",
                                     "no supported MJPEG mode", "USB transfer failed"};
     int64_t now = now_ms();
     xSemaphoreTake(lock, portMAX_DELAY);
     bool connected = ever_received && now - link_ms <= SPI_FRESH_MS;
-    bool present = connected && (usb_state == CAMERA_USB_READY || usb_state == CAMERA_USB_STREAMING);
+    bool direct_ready=usb_state==CAMERA_USB_READY || usb_state==CAMERA_USB_STREAMING;
+#ifdef TREE_CAMERA_STM32_HUB
+    unsigned slot=(unsigned)id;
+#else
+    unsigned slot=0;
+#endif
+    bool present=connected && (hub_detected?!!(port_mask&(1u<<slot)):(slot==0 && direct_ready));
+    bool selected=enabled && selected_slot==slot;
+    bool matching=active_port==slot+1u && (!hub_detected || status_generation==command_generation);
     cJSON *o = cJSON_CreateObject();
-    cJSON_AddNumberToObject(o, "id", 1);
+    cJSON_AddNumberToObject(o, "id", id);
     cJSON_AddStringToObject(o, "source", "stm32-spi");
     cJSON_AddBoolToObject(o, "spi_online", connected);
     cJSON_AddBoolToObject(o, "present", present);
     cJSON_AddNumberToObject(o, "usb_address", 0);
-    cJSON_AddBoolToObject(o, "streaming", present && enabled && usb_state == CAMERA_USB_STREAMING);
-    cJSON_AddNumberToObject(o, "selected", enabled ? 0 : -1);
-    cJSON_AddStringToObject(o, "error", connected ? states[usb_state] : "no SPI data from STM32");
-    cJSON_AddNumberToObject(o, "frames", frames);
+    cJSON_AddBoolToObject(o, "hub_detected", connected && hub_detected);
+    cJSON_AddNumberToObject(o, "hub_ports", connected ? hub_ports : 0);
+    cJSON_AddNumberToObject(o, "hub_port", slot+1);
+    cJSON_AddBoolToObject(o, "streaming", present && selected && matching && usb_state==CAMERA_USB_STREAMING);
+    cJSON_AddNumberToObject(o, "selected", selected ? 0 : -1);
+    cJSON_AddStringToObject(o, "error", !connected?"no SPI data from STM32":matching?states[usb_state]:present?"port connected":"waiting for camera");
+    cJSON_AddBoolToObject(o, "start_failed", selected && matching && (usb_state==CAMERA_USB_UNSUPPORTED || usb_state==CAMERA_USB_ERROR));
+    cJSON_AddNumberToObject(o, "frames", frames[slot]);
     cJSON_AddNumberToObject(o, "bad_frames", bad_packets);
     cJSON_AddNumberToObject(o, "spi_transfers", transfers);
-    if (frame_len) cJSON_AddNumberToObject(o, "frame_age_ms", now - frame_ms);
+    if (frame_len && selected) cJSON_AddNumberToObject(o, "frame_age_ms", now - frame_ms);
     else cJSON_AddNullToObject(o, "frame_age_ms");
     cJSON *formats = cJSON_AddArrayToObject(o, "formats");
-    if (present && width && height) {
+    if (present && (hub_detected || (width && height))) {
         cJSON *f = cJSON_CreateObject();
         cJSON_AddItemToArray(formats, f);
         cJSON_AddNumberToObject(f, "index", 0);
-        cJSON_AddNumberToObject(f, "width", width);
-        cJSON_AddNumberToObject(f, "height", height);
+        cJSON_AddNumberToObject(f, "width", matching?width:0);
+        cJSON_AddNumberToObject(f, "height", matching?height:0);
         cJSON_AddStringToObject(f, "encoding", "MJPEG");
-        cJSON_AddNumberToObject(f, "default_fps", interval ? 10000000.0 / interval : 0);
+        cJSON_AddNumberToObject(f, "default_fps", matching && interval ? 10000000.0 / interval : 0);
     }
     xSemaphoreGive(lock);
     return o;
 }
-esp_err_t camera_spi_jpeg(httpd_req_t *req)
+esp_err_t camera_spi_jpeg(httpd_req_t *req, unsigned slot)
 {
     uint8_t *copy = heap_caps_malloc(CAMERA_LINK_MAX_JPEG, MALLOC_CAP_SPIRAM);
     if (!copy) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no PSRAM");
     xSemaphoreTake(lock, portMAX_DELAY);
     int64_t age = now_ms() - frame_ms;
-    size_t len = enabled ? frame_len : 0;
-    uint32_t seq = frames;
+    size_t len = enabled && selected_slot==slot && age<=SPI_FRESH_MS ? frame_len : 0;
+    uint32_t seq = frames[slot];
     if (len) memcpy(copy, completed, len);
     xSemaphoreGive(lock);
     if (!len) { free(copy); return sensor_busy(req, "waiting for first STM32 JPEG"); }

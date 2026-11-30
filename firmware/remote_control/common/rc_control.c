@@ -7,6 +7,7 @@ void rc_control_init(rc_control_t *c,uint32_t now) {
 }
 void rc_control_stop(rc_control_t *c,uint32_t now) {
     unsigned i;c->armed=0;c->upper_output=0;c->upper_seen=0;
+    c->test_mode=RC_TEST_IDLE;c->test_seen=0;
     for(i=0;i<2;i++) {
         if(c->output[i]) c->zero_since[i]=now;
         c->target[i]=0;c->output[i]=0;
@@ -23,10 +24,26 @@ int rc_control_command(rc_control_t *c,const rc_frame_t *f,uint32_t now) {
     if(f->type==RC_STOP) {rc_control_stop(c,now);c->last_seq=f->seq;return 1;}
     if(f->type==RC_UPPER) {
         if(!c->armed || c->estop || f->left<0 || f->left>(int16_t)RC_UPPER_MASK || f->right) return 0;
+        if(c->test_mode && f->left) return 0;
         /* A duplicated/old upper command cannot extend its own lease. */
         if(c->upper_seen && (int16_t)(f->seq-c->upper_seq)<=0) return 0;
         c->upper_output=(uint8_t)f->left;c->upper_seen=1;c->upper_seq=f->seq;
         c->last_upper=now;c->last_seq=f->seq;return 1;
+    }
+    if(f->type==RC_ACTUATOR) {
+        if(!c->armed || c->estop || c->test_mode || c->upper_output ||
+           c->target[0] || c->target[1] || c->output[0] || c->output[1]) return 0;
+        if(c->test_seen && (int16_t)(f->seq-c->test_seq)<=0) return 0;
+        if(f->left==RC_TEST_SERVO) {
+            if(f->right<RC_TEST_SERVO_MIN_US || f->right>RC_TEST_SERVO_MAX_US) return 0;
+        } else if(f->left==RC_TEST_SLIDE_A || f->left==RC_TEST_SLIDE_B) {
+            if(f->right<1 || f->right>RC_TEST_MAX_STEPS) return 0;
+        } else if(f->left==RC_TEST_LIMITS) {
+            if(f->right) return 0;
+        } else return 0;
+        c->test_mode=(uint8_t)f->left;c->test_value=(uint16_t)f->right;
+        c->test_seen=1;c->test_seq=f->seq;c->test_started=now;
+        return 1;
     }
     if(f->left>RC_MAX_DUTY || f->left < -RC_MAX_DUTY ||
        f->right>RC_MAX_DUTY || f->right < -RC_MAX_DUTY) return 0;
@@ -34,6 +51,7 @@ int rc_control_command(rc_control_t *c,const rc_frame_t *f,uint32_t now) {
         rc_control_stop(c,now);c->armed=1;c->last_drive=now;c->last_seq=f->seq;return 1;
     }
     if(f->type!=RC_DRIVE || !c->armed || c->estop) return 0;
+    if(c->test_mode && (f->left || f->right)) return 0;
     c->target[0]=f->left;c->target[1]=f->right;
     c->last_drive=now;c->last_seq=f->seq;
     /* Zero commands stop immediately but keep the session armed. */
@@ -51,6 +69,9 @@ void rc_control_tick(rc_control_t *c,uint32_t now) {
        (c->upper_seen && (uint32_t)(now-c->last_upper)>=RC_TIMEOUT_MS)) {
         rc_control_stop(c,now);return;
     }
+    if((c->test_mode==RC_TEST_SERVO && (uint32_t)(now-c->test_started)>=RC_TEST_SERVO_MS) ||
+       (c->test_mode==RC_TEST_LIMITS && (uint32_t)(now-c->test_started)>=RC_TEST_LIMIT_CHECK_MS))
+        c->test_mode=RC_TEST_IDLE;
     if((uint32_t)(now-c->last_tick)<10u) return;
     c->last_tick=now; /* No catch-up burst after a delayed main loop. */
     for(i=0;i<2;i++) {

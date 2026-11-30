@@ -54,7 +54,11 @@ def main():
     p.add_argument('--cmake', default='E:/Program Files/Microsoft Visual Studio/2022/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe')
     p.add_argument('--ninja', type=Path, default=Path('E:/Program Files/Microsoft Visual Studio/2022/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe'))
     p.add_argument('--profile', choices=['legacy','pcb_v1','pcb_v2'], required=True, help='must be explicit: legacy / pcb_v1 / pcb_v2')
+    p.add_argument('--camera-topology', choices=['stm32-hub','spi'], default='stm32-hub',
+                   help='V4.2 camera wiring: Hub on STM32 or the prior split-host setup')
     args = p.parse_args()
+    if args.camera_topology=='spi' and args.profile!='pcb_v2':
+        p.error('The STM32/SPI camera path is only available for pcb_v2')
     profile_source=ROOT.parent/'board_profiles/pinmaps.json'
     runpy.run_path(str(ROOT.parent/'board_profiles/generate.py'))['generate'](check=True)
     if not (args.uvc / 'uvc_host.c').is_file():
@@ -86,6 +90,7 @@ def main():
     build = args.work / 'build'
     subprocess.run([args.cmake, '-S', str(args.work), '-B', str(build), '-G', 'Ninja',
                     '-DIDF_TARGET=esp32s3', '-DPYTHON='+args.python,
+                    '-DTREE_CAMERA_TOPOLOGY='+args.camera_topology,
                     '-DROBOT_WIRING_PROFILE='+str({'legacy':0,'pcb_v1':1,'pcb_v2':2}[args.profile])], env=env, check=True)
     subprocess.run([str(args.ninja), '-C', str(build), '-j', '6'], env=env, check=True)
     out = ROOT / 'esp32/build/integrated' if args.profile=='legacy' else ROOT / 'esp32/build/integrated' / args.profile
@@ -103,11 +108,13 @@ def main():
     image = (out/'app.bin').read_bytes()
     if len(image)>0x140000 or image[0]!=0xe9 or image[12:14]!=b'\x09\x00' or image[32:36]!=b'\x32\x54\xcd\xab' or b'TREE_ROBOT_S3_RC_OTA_V1' not in image:
         raise SystemExit('Image incompatible with original OTA checks/slot size')
-    version_pattern = r'DUAL_CAMERA_VERSION "([^"]+)"' if args.profile == 'pcb_v2' else r'FW_VERSION="([^"]+)"'
+    version_macro = 'DUAL_CAMERA_VERSION' if args.camera_topology=='spi' else 'STM32_HUB_VERSION'
+    version_pattern = rf'{version_macro} "([^"]+)"' if args.profile=='pcb_v2' else r'FW_VERSION="([^"]+)"'
     fw_version = re.search(version_pattern, (sketch/'ota_support.h').read_text(encoding='utf-8')).group(1)
     (out/'ota.json').write_text(json.dumps(dict(target='tree-robot-esp32s3',version=fw_version,
         size=len(image),sha256=hashlib.sha256(image).hexdigest(),file='app.bin'),indent=2),encoding='utf-8')
     (out/'wiring_profile.json').write_text(json.dumps(dict(profile=args.profile,
+        camera_topology=args.camera_topology,
         pinmaps_sha256=hashlib.sha256(profile_source.read_bytes()).hexdigest(),
         pins=json.loads(profile_source.read_text(encoding='utf-8'))['profiles'][args.profile],
         device_flashed=False),indent=2),encoding='utf-8')

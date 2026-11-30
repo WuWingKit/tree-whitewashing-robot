@@ -3,6 +3,7 @@
 <title>树木涂白机器人 · 联合测试</title>
 <style>
 body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;padding:18px;background:#f3f6fa;color:#17283b}button{padding:18px;font-size:18px;border:1px solid #a4b5c7;border-radius:9px;background:white;touch-action:none;user-select:none}button:disabled{opacity:.45}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:20px 0}#stop{background:#b52236;color:white}#arm{background:#176455;color:white}pre{background:#fff;padding:14px;white-space:pre-wrap}input{width:65%}.held{background:#bdd8ff}small{display:block;line-height:1.7}
+.motion-test{background:white;padding:16px;border-radius:9px;margin-top:16px}.motion-test input{width:auto}.motion-test input[type=number],.motion-test select{padding:6px;font-size:inherit}
 </style>
 <h1>底盘与上装联合测试</h1>
 <p><a href="/update" target="_blank" rel="noopener">固件升级（OTA）</a> · <a href="/sensors" target="_blank" rel="noopener">摄像头与测距</a> · 当前版本 <span id="version">正在读取</span></p>
@@ -20,12 +21,26 @@ body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;padding:1
 <pre id="upperStatus">等待上装控制状态…</pre>
 <small>高电平通电、低电平断电。状态表示 STM32 输出指令，不是实际电流或转速反馈。</small>
 </section>
+<section class="motion-test">
+<h2>舵机与滑台点动</h2>
+<p>底盘停稳并关闭水泵、搅拌后，单独测试一项。</p>
+<label><input id="pwmConfirmed" type="checkbox"> 已确认接的是三线 PWM 舵机</label>
+<p><label for="servoPulse">舵机脉宽（µs）</label> <input id="servoPulse" type="number" min="1400" max="1600" step="10" value="1500">
+<button id="servoTest" disabled>输出 0.6 秒</button></p>
+<p>先让两只限位都处于释放状态。点“检查限位”后，分别按住两只开关至少半秒，再释放。</p>
+<p><button id="limitCheck" disabled>检查限位</button> <label for="slideSteps">脉冲数</label>
+<select id="slideSteps"><option>1</option><option selected>20</option><option>100</option><option>200</option></select></p>
+<p><button id="slideA" disabled>点动 A</button> <button id="slideB" disabled>点动 B</button></p>
+<small>A、B 是相反方向。首次先用少量脉冲确认实际方向。任一限位触发就停止发脉冲。</small>
+<pre id="testStatus">等待 STM32 点动状态…</pre>
+</section>
 <pre id="status">正在连接STM32状态…</pre>
 <small>仅用于受控场地的低速开环测试；显示的是PWM指令，不是实测车速或编码器反馈。断联后需要重新启用。按键不响应时先点击页面空白处；切换窗口会锁定遥控。</small>
 <script>
 'use strict';
 let token=0,seq=0,held='',busy=false,arming=false,generation=0,ready=false;
 let wantMixer=false,wantPump=false,upperAvailable=false;
+let testState=null,queuedTest=null,waitingTest=false,testRevision=0,atRest=false;
 let lockReason='';
 const byId=id=>document.getElementById(id);
 const buttons=[...document.querySelectorAll('[data-key]')];
@@ -33,11 +48,22 @@ function clearHeld(){held='';buttons.forEach(b=>b.classList.remove('held'));}
 function upperButtons(){
  byId('mixer').textContent=wantMixer?'关闭搅拌电机':'开启搅拌电机';
  byId('pump').textContent=wantPump?'关闭水泵':'开启水泵';
- byId('mixer').disabled=byId('pump').disabled=!ready||!upperAvailable;
+ byId('mixer').disabled=byId('pump').disabled=!ready||!upperAvailable||motionBusy();
+}
+function motionBusy(){return waitingTest||Boolean(testState?.available&&(testState.pending||testState.mode));}
+function motionReady(){return ready&&upperAvailable&&atRest&&!held&&!wantMixer&&!wantPump&&testState?.available&&!motionBusy();}
+function motionButtons(){
+ const enabled=motionReady(),slide=enabled&&testState.slide&&!testState.limit_low&&!testState.limit_high;
+ byId('servoTest').disabled=!(enabled&&testState.pwm&&byId('pwmConfirmed').checked);
+ byId('limitCheck').disabled=!enabled;
+ byId('slideA').disabled=byId('slideB').disabled=!slide;
+ buttons.forEach(b=>b.disabled=!ready||motionBusy());
+ upperButtons();
 }
 function lock(reason='遥控已锁定，请重新启用。'){
  generation++;token=0;arming=false;ready=false;wantMixer=wantPump=false;lockReason=reason;
- clearHeld();upperButtons();navigator.sendBeacon('/api/stop','');
+ queuedTest=null;testState=null;waitingTest=false;atRest=false;testRevision++;
+ clearHeld();motionButtons();navigator.sendBeacon('/api/stop','');
  byId('status').textContent=lockReason;
 }
 async function api(path,params){
@@ -51,10 +77,13 @@ function drivePair(){
 }
 async function tick(){
  if(!token||busy)return;
- busy=true;const session=token,[left,right]=drivePair();
- try{await api('/api/drive',{token:session,seq:++seq,left,right,mixer:wantMixer?1:0,pump:wantPump?1:0});}
+ busy=true;const session=token,[left,right]=drivePair(),test=queuedTest;queuedTest=null;
+ try{
+  if(test)await api('/api/actuator/test',{token:session,seq:++seq,...test});
+  else await api('/api/drive',{token:session,seq:++seq,left,right,mixer:wantMixer?1:0,pump:wantPump?1:0});
+ }
  catch(e){if(token===session)lock('控制心跳失败，请重新启用遥控。'+e.message);}
- finally{busy=false;}
+ finally{busy=false;if(test&&token===session){waitingTest=false;testState={...testState,pending:true};testRevision++;motionButtons();poll();}}
 }
 byId('arm').onclick=async()=>{
  if(token||arming)return;clearHeld();arming=true;lockReason='';const attempt=++generation;
@@ -63,11 +92,23 @@ byId('arm').onclick=async()=>{
  finally{if(attempt===generation)arming=false;}
 };
 byId('stop').onclick=()=>lock();
-byId('mixer').onclick=()=>{if(!ready||!upperAvailable)return;wantMixer=!wantMixer;upperButtons();tick();};
-byId('pump').onclick=()=>{if(!ready||!upperAvailable)return;wantPump=!wantPump;upperButtons();tick();};
+byId('mixer').onclick=()=>{if(!ready||!upperAvailable||motionBusy())return;wantMixer=!wantMixer;motionButtons();tick();};
+byId('pump').onclick=()=>{if(!ready||!upperAvailable||motionBusy())return;wantPump=!wantPump;motionButtons();tick();};
+function stageTest(mode,value){
+ if(!motionReady())return;
+ if(mode===3&&(!byId('pwmConfirmed').checked||!testState.pwm||!Number.isInteger(value)||value<1400||value>1600))return;
+ if(mode<3&&(!testState.slide||testState.limit_low||testState.limit_high||!Number.isInteger(value)||value<1||value>200))return;
+ queuedTest={mode,value,pwm_confirmed:byId('pwmConfirmed').checked?1:0};waitingTest=true;
+ motionButtons();tick();
+}
+byId('pwmConfirmed').onchange=motionButtons;
+byId('servoTest').onclick=()=>stageTest(3,Number(byId('servoPulse').value));
+byId('limitCheck').onclick=()=>stageTest(4,0);
+byId('slideA').onclick=()=>stageTest(1,Number(byId('slideSteps').value));
+byId('slideB').onclick=()=>stageTest(2,Number(byId('slideSteps').value));
 byId('speed').oninput=()=>byId('percent').textContent=byId('speed').value;
-function press(key){if(!token||!ready)return;clearHeld();held=key;buttons.filter(b=>b.dataset.key===key).forEach(b=>b.classList.add('held'));tick();}
-function release(){clearHeld();tick();}
+function press(key){if(!token||!ready||motionBusy())return;clearHeld();held=key;buttons.filter(b=>b.dataset.key===key).forEach(b=>b.classList.add('held'));motionButtons();tick();}
+function release(){clearHeld();motionButtons();tick();}
 buttons.forEach(b=>{
  b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);press(b.dataset.key);};
  b.onpointerup=release;b.onpointercancel=release;b.onlostpointercapture=release;
@@ -76,7 +117,7 @@ buttons.forEach(b=>{
 const aliases={ArrowUp:'w',ArrowDown:'s',ArrowLeft:'a',ArrowRight:'d'};
 window.addEventListener('keydown',e=>{
  if(e.code==='Space'){e.preventDefault();lock();return;}
- if(e.target.matches('input'))return;
+ if(e.target.matches('input, select'))return;
  const key=aliases[e.key]||e.key.toLowerCase();
  if('wasdqe'.includes(key)&&key.length===1){e.preventDefault();if(!e.repeat)press(key);}
 });
@@ -87,7 +128,7 @@ window.addEventListener('pagehide',()=>lock());
 setInterval(tick,80);
 let polling=false;
 async function poll(){
- if(polling)return;polling=true;const snapshot=generation,session=token;
+ if(polling)return;polling=true;const snapshot=generation,session=token,testSnapshot=testRevision;
  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),250);
  try{const r=await fetch('/api/status',{cache:'no-store',signal:abort.signal});if(!r.ok)throw Error('status');const s=await r.json();
  // A response sampled before receiving the ARM token belongs to the old session.
@@ -97,14 +138,23 @@ async function poll(){
  ready=Boolean(token&&s.armed&&s.online&&!s.estop&&!s.maintenance);
  upperAvailable=Boolean(s.online&&s.upper&&s.upper.available);
  if(!upperAvailable&&(wantMixer||wantPump))lock('上装状态回报中断，请检查 STM32 后重新启用。');
- upperButtons();
+ if(testSnapshot===testRevision)testState=s.actuator_test||null;
+ atRest=s.left===0&&s.right===0&&s.upper?.reported_mask===0;
+ motionButtons();
+ const t=testState;
+ const pin=v=>v?'高':'低';
+ const modes=['空闲','方向 A','方向 B','舵机脉宽输出','限位检查中'];
+ byId('testStatus').textContent=t?.available?
+  `状态：${t.pending?'等待 STM32 确认':modes[t.mode]||'空闲'}\n下限 PB7：${pin(t.low_pin_high)}　上限 PB4：${pin(t.high_pin_high)}\n`+
+  (t.slide?(t.limit_low||t.limit_high?'有开关触发，滑台已禁止点动。':'限位检查通过，可以点动。'):
+   t.mode===4?'依次按下并释放两只开关。':'滑台点动前请先检查限位。'):
+  '请烧录配套 pcb_v2 STM32 固件后查看状态。';
  const u=s.upper,level=v=>v===null||v===undefined?'无新回报':v?'高电平 / 通电指令':'低电平 / 断电指令';
  byId('upperStatus').textContent=upperAvailable?
   `搅拌电机 CH1：${level(u.mixer_output)}\n水泵 CH2：${level(u.pump_output)}\n本页请求：搅拌${wantMixer?'开':'关'} / 水泵${wantPump?'开':'关'}`:
   '上装控制未就绪：请检查 STM32 在线状态，并刷入配套 pcb_v2 程序';
  byId('version').textContent=s.version||'早期测试版';
  byId('arm').disabled=Boolean(s.maintenance);
- buttons.forEach(b=>b.disabled=!ready);
  byId('status').textContent=`STM32：${s.online?'在线':'离线'} / ${s.estop?'停车按钮按下':s.armed?'已启用':'已锁定'}\n左侧输出：${s.left/10}%　右侧输出：${s.right/10}%\n${token?'本页持有遥控会话':lockReason||'点击启用后按住操作'}`;
  }catch(e){
   if(snapshot===generation&&session===token)byId('status').textContent=token?
