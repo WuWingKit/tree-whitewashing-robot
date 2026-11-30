@@ -1,5 +1,11 @@
 # 树木涂白机器人
 
+> **bluetooth-test 蓝牙测试分支**
+>
+> 本分支收录从 Lisa-TTT 导入的 ZP10S 舵机 BLE 空载点动项目，入口在 [experiments/bluetooth-servo-jog](experiments/bluetooth-servo-jog/README.md)。
+> Windows 控制界面、两端源码、操作手册和镜像均在该目录，来源及格式修正见 [导入记录](experiments/bluetooth-servo-jog/SOURCE_IMPORT.md)。
+
+
 侧置环抱式树木涂白机器人项目。STM32F407负责本地执行控制与三路TOF，ESP32-S3负责Wi-Fi、USB相机与板间通信，电脑网页用于当前阶段的人工联调。
 
 **当前源码：`0.5.5-dual-usb-spi`。** V4.2 四层板使用 `pcb_v2`。实车最近一次验证的 ESP32 版本为 `0.5.4-dual-usb-spi`。团队从[开发交接说明](docs/15-v42-team-handoff.md)开始。
