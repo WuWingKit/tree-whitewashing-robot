@@ -25,6 +25,9 @@ static bool enabled, ever_received;
 static bool hub_detected;
 static uint8_t selected_slot, hub_ports, port_mask, active_port;
 static uint16_t command_generation, status_generation;
+static bool device_diag;
+static uint16_t root_vid,root_pid,child_vid,child_pid;
+static uint8_t root_class,child_class,child_phase;
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 static void spi_ready(spi_slave_transaction_t *t)
@@ -78,13 +81,20 @@ static void receiver(void *arg)
             ++bad_packets; partial = 0;
         } else {
             ever_received = true; link_ms = now;
-            if (p.type == CAMERA_LINK_STATUS && (p.length == 8 || p.length == CAMERA_LINK_STATUS_HUB_SIZE) && p.flags <= CAMERA_USB_ERROR) {
+            if (p.type == CAMERA_LINK_STATUS && (p.length == 8 || p.length == CAMERA_LINK_STATUS_HUB_SIZE ||
+                p.length == CAMERA_LINK_STATUS_DIAG_SIZE) && p.flags <= CAMERA_USB_ERROR) {
                 usb_state = (camera_usb_state_t)p.flags;
                 state_ms = now;
                 width = camera_read_u16(p.data);
                 height = camera_read_u16(p.data + 2);
                 interval = camera_read_u32(p.data + 4);
-                hub_detected = p.length == CAMERA_LINK_STATUS_HUB_SIZE;
+                device_diag = p.length == CAMERA_LINK_STATUS_DIAG_SIZE;
+                hub_detected = p.length == CAMERA_LINK_STATUS_HUB_SIZE || (device_diag && (p.data[11]&1u));
+                if(device_diag) {
+                    root_vid=camera_read_u16(p.data+12);root_pid=camera_read_u16(p.data+14);root_class=p.data[16];
+                    child_vid=camera_read_u16(p.data+18);child_pid=camera_read_u16(p.data+20);
+                    child_class=p.data[22];child_phase=p.data[23];
+                }
                 hub_ports = hub_detected ? p.data[8] : 0;
                 port_mask = hub_detected ? (p.data[9]&3u) : 0;
                 active_port = hub_detected ? p.data[10] : 1;
@@ -166,6 +176,13 @@ cJSON *camera_spi_status(int id)
     cJSON_AddBoolToObject(o, "present", present);
     cJSON_AddNumberToObject(o, "usb_address", 0);
     cJSON_AddBoolToObject(o, "hub_detected", connected && hub_detected);
+    cJSON_AddBoolToObject(o, "device_diagnostics", connected && device_diag);
+    if(connected && device_diag) {
+        cJSON_AddNumberToObject(o,"root_vid",root_vid);cJSON_AddNumberToObject(o,"root_pid",root_pid);
+        cJSON_AddNumberToObject(o,"root_class",root_class);
+        cJSON_AddNumberToObject(o,"child_vid",child_vid);cJSON_AddNumberToObject(o,"child_pid",child_pid);
+        cJSON_AddNumberToObject(o,"child_class",child_class);cJSON_AddNumberToObject(o,"child_phase",child_phase);
+    }
     cJSON_AddNumberToObject(o, "hub_ports", connected ? hub_ports : 0);
     cJSON_AddNumberToObject(o, "hub_port", slot+1);
     cJSON_AddBoolToObject(o, "streaming", present && selected && matching && usb_state==CAMERA_USB_STREAMING);

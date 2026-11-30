@@ -24,6 +24,7 @@ static void sendUpper() {
 }
 static String upperJSON() {
   bool live=upperLive();
+  bool gpio=live && seenUpperGPIO && (uint32_t)(millis()-lastUpperGPIO)<MCU_LEASE_MS;
   return String("{\"available\":")+(live?"true":"false")+
     ",\"active_high\":true,\"requested_mask\":"+String(upperMask)+
     ",\"reported_mask\":"+(live?String(mcuUpperMask):String("null"))+
@@ -33,7 +34,11 @@ static String upperJSON() {
     ",\"pump_output\":"+(live?String((mcuUpperMask&RC_UPPER_PUMP)?"true":"false"):String("null"))+
     ",\"report_seq\":"+String(mcuUpperSeq)+
     ",\"report_age_ms\":"+(seenUpper?String(millis()-lastUpperMCU):String("null"))+
-    ",\"feedback\":\"MCU GPIO command only; no current or motion sensor\"}";
+    ",\"gpio_available\":"+(gpio?"true":"false")+
+    ",\"gpio_latch_mask\":"+(gpio?String(mcuUpperLatch):String("null"))+
+    ",\"gpio_pin_mask\":"+(gpio?String(mcuUpperPins):String("null"))+
+    ",\"mixer_pin\":\"PA4\",\"pump_pin\":\"PG12\""+
+    ",\"feedback\":\"MCU command, ODR latch and IDR pin only; no load-voltage/current/motion feedback\"}";
 }
 static bool readUpperRequest(uint8_t &mask) {
   /* Old drive pages omit both arguments: always clear upper outputs. */

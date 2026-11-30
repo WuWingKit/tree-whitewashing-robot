@@ -15,6 +15,9 @@ enum { CAMERA_LINK_LAST = 1 };
 /* Hub mode keeps the existing packet size and tags frames/requests with the
  * physical port slot, zero for port 1 and one for port 2. */
 enum { CAMERA_LINK_SECOND_PORT = 2, CAMERA_LINK_STATUS_HUB_SIZE = 12 };
+/* First 12 bytes retain the hub status layout; byte 11 bit 0 marks a hub.
+ * 12..17 root VID/PID/class/speed, 18..23 child VID/PID/class/phase. */
+enum { CAMERA_LINK_STATUS_DIAG_SIZE = 24 };
 typedef enum {
     CAMERA_USB_WAITING, CAMERA_USB_ENUMERATING, CAMERA_USB_READY,
     CAMERA_USB_STREAMING, CAMERA_USB_UNSUPPORTED, CAMERA_USB_ERROR

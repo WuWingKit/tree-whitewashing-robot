@@ -9,7 +9,10 @@ extern "C" {
 #define RC_VERSION 1u
 enum { RC_DRIVE=1, RC_STOP=2, RC_ARM=3, RC_UPPER=4, RC_ACTUATOR=5,
        RC_STATUS_DISARMED=0x80, RC_STATUS_ARMED=0x81, RC_STATUS_ESTOP=0x82,
-       RC_STATUS_UPPER=0x83, RC_STATUS_CAMERA=0x84, RC_STATUS_ACTUATOR=0x85 };
+       RC_STATUS_UPPER=0x83, RC_STATUS_CAMERA=0x84, RC_STATUS_ACTUATOR=0x85,
+       RC_STATUS_UPPER_GPIO=0x86 };
+/* Optional diagnostics: left=CH1/CH2 output latch mask (ODR), right=input
+ * pin mask (IDR). Neither is load voltage, gate voltage or motor feedback. */
 /* One-shot bench test: left=mode; right=steps or pulse width in microseconds.
  * Report: left=active mode, low bits of right=limits/config, seq=last accepted test. */
 enum { RC_TEST_IDLE=0, RC_TEST_SLIDE_A=1, RC_TEST_SLIDE_B=2, RC_TEST_SERVO=3, RC_TEST_LIMITS=4 };

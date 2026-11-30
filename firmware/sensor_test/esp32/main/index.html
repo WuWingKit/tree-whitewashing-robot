@@ -2,7 +2,7 @@
 <title>树木涂白机器人 · 传感器测试</title>
 <style>body{font:16px system-ui;max-width:1000px;margin:28px auto;padding:0 18px;background:#f2f6f5;color:#173a34}section{background:white;padding:18px;margin:16px 0;border-radius:12px}button,select{padding:9px;margin:5px}img{max-width:100%;min-height:80px}pre{white-space:pre-wrap}small{color:#52665f}</style>
 <h1>摄像头与测距模块测试</h1><p>本页用于摄像头和 ToF 联调。</p>
-<section><h2>测距 · 毫米</h2><div id="tof">等待 STM32…</div><small>无效或超时显示“—”，不会用零值代替。测试从距目标 30–100 mm 开始。</small></section>
+<section><h2>测距 · 毫米</h2><div id="tof" style="white-space:pre-line">等待 STM32…</div><small>无效或超时显示“—”，不会用零值代替。测试从距目标 30–100 mm 开始。</small></section>
 <section><h2>相机画面</h2><p id="cameraMode"></p><div id="cam"></div><button onclick="stop()">停止采集</button><p id="message"></p><div id="view0" hidden><img id="preview0" alt="相机 1" hidden><p id="imageState0"></p></div><div id="view1" hidden><img id="preview1" alt="相机 2" hidden><p id="imageState1"></p></div></section>
 <section><h2>USB 连接诊断</h2><pre id="usbState">等待 USB 主机诊断…</pre><small>选择 MJPEG 或 YUY2 灰度预览后，确认帧数持续增加，遮挡镜头时画面随之变化。</small></section>
 <section><h2>状态与诊断</h2><pre id="raw"></pre></section>
@@ -21,9 +21,14 @@ function deviceLine(d){
  return `地址 ${d.address} · ${id(d.vid)}:${id(d.pid)} · ${type}${endpoints}`+
   (d.video_iso_exceeds_host?' · 等时端点超过 S3 的 596 B 上限':'');
 }
+function tofLabel(status){
+ return ({0:'有效',7:'测距收敛超时：用白纸在 30–100mm 处测试，检查遮挡和强光',
+  256:'I²C 通信失败：检查供电、SCL/SDA 和共地',257:'传感器等待超时',
+  258:'型号 ID 不匹配',259:'尚无采样',260:'读数小于设定的 20mm 下限'})[status]||'传感器测距错误';
+}
 async function status(){try{let r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw Error(r.status);let d=await r.json();
 for(const c of d.cameras)startErrors[c.id]=c.start_failed||c.selected>=0&&!c.streaming&&c.error?.startsWith('ESP_ERR')?c.error:null;
-$('tof').textContent=d.tof.map(x=>'ToF '+x.id+': '+(x.valid?x.mm+' mm':'—')+' [状态 '+x.status+']').join('　');
+$('tof').textContent=d.tof.map(x=>'ToF '+x.id+': '+(x.valid?x.mm+' mm':'—')+' [状态 '+x.status+'：'+tofLabel(x.status)+']').join('\n');
 dual=d.camera_mode==='usb_and_stm32_spi';
 const stmHub=d.camera_mode==='stm32_usb_hub';
 $('cameraMode').textContent=stmHub?'两台相机接 Hub 的 1、2 号下行口。STM32 USB2 采集，SPI 转发到 ESP32，每次预览一路。':dual?'两路相机分接 ESP32 和 STM32。':'同一 USB 主机，每次采集一路。';
@@ -35,6 +40,11 @@ if(stmHub){
 if(d.stm32_camera_diag){
  const x=d.stm32_camera_diag, states=['等待连接','枚举中','已就绪','采集中','无兼容格式','USB 错误'];
  $('usbState').textContent+=`\nSTM32 USB：${x.usb_host_init?(x.usb_attached?'检测到设备':'未检测到设备'):'Host 初始化失败'} / ${states[x.usb_state]??x.usb_state}\nSTM32 SPI：${x.spi_init?'已初始化':'初始化失败'} / READY ${x.ready_in?'高':'低'} / 发送 ${x.spi_attempts} / 有效回复 ${x.spi_acks}`;
+}
+if(remote?.device_diagnostics){
+ const hex=n=>Number(n||0).toString(16).toUpperCase().padStart(4,'0');
+ $('usbState').textContent+=`\nSTM32 根设备 ${hex(remote.root_vid)}:${hex(remote.root_pid)}，类别 ${remote.root_class===9?'USB Hub':remote.root_class===14?'UVC 相机':remote.root_class}`;
+ if(remote.hub_detected)$('usbState').textContent+=`\n下游相机 ${hex(remote.child_vid)}:${hex(remote.child_pid)}，枚举阶段 ${remote.child_phase}。检测到 Hub 不代表相机已枚举或开始出图。`;
 }
 let signature=JSON.stringify([dual,stmHub,...d.cameras.map(x=>[x.id,x.present,x.usb_address,x.formats,x.error,x.advertised_modes])]);
 if(signature!==lastSignature){

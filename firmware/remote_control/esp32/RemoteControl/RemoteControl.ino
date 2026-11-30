@@ -23,6 +23,9 @@ static bool seenMCU=false,mcuArmed=false,mcuEstop=false,awaitingArm=false;
 static int16_t leftDuty=0,rightDuty=0,mcuLeft=0,mcuRight=0;
 static uint32_t uartBytes=0,uartFrames=0;
 static uint8_t upperMask=0,mcuUpperMask=0;
+static uint8_t mcuUpperLatch=0,mcuUpperPins=0;
+static uint32_t lastUpperGPIO=0;
+static bool seenUpperGPIO=false;
 static uint32_t lastUpperMCU=0;
 static uint16_t mcuUpperSeq=0;
 static bool seenUpper=false;
@@ -131,6 +134,9 @@ static void receiveSTM() {
     }
     if(f.type==RC_STATUS_UPPER && f.right==RC_UPPER_STATUS_TAG && f.left>=0 && f.left<=3) {
       seenUpper=true;lastUpperMCU=millis();mcuUpperMask=(uint8_t)f.left;mcuUpperSeq=f.seq;
+    }
+    if(f.type==RC_STATUS_UPPER_GPIO && f.left>=0 && f.left<=3 && f.right>=0 && f.right<=3) {
+      seenUpperGPIO=true;lastUpperGPIO=millis();mcuUpperLatch=(uint8_t)f.left;mcuUpperPins=(uint8_t)f.right;
     }
     if(f.type==RC_STATUS_DISARMED || f.type==RC_STATUS_ARMED || f.type==RC_STATUS_ESTOP) {
       seenMCU=true;lastMCU=millis();mcuArmed=f.type==RC_STATUS_ARMED;

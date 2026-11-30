@@ -153,6 +153,11 @@ async function poll(){
  byId('upperStatus').textContent=upperAvailable?
   `搅拌电机 CH1：${level(u.mixer_output)}\n水泵 CH2：${level(u.pump_output)}\n本页请求：搅拌${wantMixer?'开':'关'} / 水泵${wantPump?'开':'关'}`:
   '上装控制未就绪：请检查 STM32 在线状态，并刷入配套 pcb_v2 程序';
+ if(upperAvailable&&u.gpio_available){
+  const bit=(mask,b)=>mask&b?'高':'低';
+  byId('upperStatus').textContent+=`\nGPIO 锁存／引脚：PA4 ${bit(u.gpio_latch_mask,1)}／${bit(u.gpio_pin_mask,1)}，PG12 ${bit(u.gpio_latch_mask,2)}／${bit(u.gpio_pin_mask,2)}`;
+  if(u.pump_output)byId('upperStatus').textContent+='\n泵不转时检查 CH2 指示灯、模块输入电源及泵两端电压；GPIO 高电平不代表泵已获得 12V。';
+ }
  byId('version').textContent=s.version||'早期测试版';
  byId('arm').disabled=Boolean(s.maintenance);
  byId('status').textContent=`STM32：${s.online?'在线':'离线'} / ${s.estop?'停车按钮按下':s.armed?'已启用':'已锁定'}\n左侧输出：${s.left/10}%　右侧输出：${s.right/10}%\n${token?'本页持有遥控会话':lockReason||'点击启用后按住操作'}`;

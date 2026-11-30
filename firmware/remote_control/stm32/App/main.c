@@ -23,6 +23,7 @@ static GPIO_TypeDef *const dir2[]={ROBOT_MOTOR1_IN2_PORT,ROBOT_MOTOR2_IN2_PORT,R
 static const uint16_t pins1[]={ROBOT_MOTOR1_IN1_PIN,ROBOT_MOTOR2_IN1_PIN,ROBOT_MOTOR3_IN1_PIN,ROBOT_MOTOR4_IN1_PIN};
 static const uint16_t pins2[]={ROBOT_MOTOR1_IN2_PIN,ROBOT_MOTOR2_IN2_PIN,ROBOT_MOTOR3_IN2_PIN,ROBOT_MOTOR4_IN2_PIN};
 static const int signs[]={MOTOR1_SIGN,MOTOR2_SIGN,MOTOR3_SIGN,MOTOR4_SIGN};
+static const uint8_t motor_sides[]=MOTOR_LOGICAL_SIDES;
 
 #if ROBOT_HAS_UPPER_ACTUATORS
 static uint8_t applied_test;
@@ -101,11 +102,9 @@ static void outputs(void) {
     HAL_GPIO_WritePin(ROBOT_IRF2_PORT,ROBOT_IRF2_PIN,(mask&RC_UPPER_PUMP)?GPIO_PIN_SET:GPIO_PIN_RESET);
     HAL_GPIO_WritePin(ROBOT_IRF3_PORT,ROBOT_IRF3_PIN,GPIO_PIN_RESET);
     HAL_GPIO_WritePin(ROBOT_IRF4_PORT,ROBOT_IRF4_PIN,GPIO_PIN_RESET);
-    __HAL_RCC_GPIOC_CLK_ENABLE();__HAL_RCC_TIM8_CLK_ENABLE();__HAL_RCC_TIM4_CLK_ENABLE();
-    test_stop_outputs();
 #endif
     for(i=0;i<4;i++) {
-        int value=control.output[i<2?0:1]*signs[i];
+        int value=control.output[motor_sides[i]]*signs[i];
         if(!(MOTOR_ENABLE_MASK&(1u<<i))) value=0;
         /* PWM is zero BEFORE changing direction. Never PWM the IN pins. */
         if(!value) {
@@ -297,6 +296,12 @@ void robot_control_poll(void) {
               if(limits_verified) frame.right|=RC_TEST_SLIDE_READY;
               if(limits_verified || applied_test==RC_TEST_LIMITS) frame.right|=raw^limits_released;
             }
+            rc_encode(raw,&frame);(void)uart_send_frame(raw);
+            frame.type=RC_STATUS_UPPER_GPIO;frame.seq=control.upper_seq;
+            frame.left=((ROBOT_IRF1_PORT->ODR&ROBOT_IRF1_PIN)?RC_UPPER_MIXER:0u) |
+                       ((ROBOT_IRF2_PORT->ODR&ROBOT_IRF2_PIN)?RC_UPPER_PUMP:0u);
+            frame.right=(HAL_GPIO_ReadPin(ROBOT_IRF1_PORT,ROBOT_IRF1_PIN)?RC_UPPER_MIXER:0u) |
+                        (HAL_GPIO_ReadPin(ROBOT_IRF2_PORT,ROBOT_IRF2_PIN)?RC_UPPER_PUMP:0u);
             rc_encode(raw,&frame);(void)uart_send_frame(raw);
 #endif
 #ifdef TREE_F407_UVC

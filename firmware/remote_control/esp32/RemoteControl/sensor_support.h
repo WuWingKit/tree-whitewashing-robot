@@ -33,7 +33,11 @@ static String sensorRangeJSON() {
   const RangeSample &s=ranges[i];bool valid=s.seen && now-s.at<750u && s.status==0 && s.mm>=20 && s.mm<=255;
   if(i) json+=",";
   json+="{\"id\":"+String(i)+",\"valid\":"+(valid?"true":"false")+",\"mm\":"+(valid?String(s.mm):String("null"))+
-   ",\"status\":"+String(s.status)+",\"seq\":"+String(s.seq)+",\"age_ms\":"+(s.seen?String(now-s.at):String("null"))+"}";
+   ",\"status\":"+String(s.status)+",\"status_text\":\""+
+   String(s.status==0?"valid":s.status==7?"maximum convergence time":s.status==260?"below configured 20 mm minimum":
+          s.status==256?"I2C communication failed":s.status==257?"sensor timeout":s.status==258?"unexpected model ID":
+          s.status==259?"no sample yet":"sensor range error")+
+   "\",\"seq\":"+String(s.seq)+",\"age_ms\":"+(s.seen?String(now-s.at):String("null"))+"}";
  }
  return json+"]";
 }

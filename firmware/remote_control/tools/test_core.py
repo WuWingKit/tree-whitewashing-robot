@@ -19,7 +19,8 @@ def main():
         vswhere=Path(os.environ.get("ProgramFiles(x86)","C:/Program Files (x86)"))/"Microsoft Visual Studio/Installer/vswhere.exe"
         vs=Path(subprocess.check_output([str(vswhere),"-latest","-products","*","-property","installationPath"],text=True).strip())
         vcvars=vs/"VC/Auxiliary/Build/vcvars64.bat"
-        settings=subprocess.check_output(f'call "{vcvars}" >nul && set',shell=True,text=True)
+        settings=subprocess.check_output(f'chcp 65001 >nul && call "{vcvars}" >nul && set',
+                                         shell=True,text=True,encoding='utf-8')
         for line in settings.splitlines():
             if '=' in line:
                 key,value=line.split('=',1);env[key]=value

@@ -8,11 +8,15 @@
 #define MOTOR2_SIGN -1
 #define MOTOR3_SIGN  1
 #define MOTOR4_SIGN  1
+/* Owner's V4.2 bench: forward/backward are correct, both turns reversed.
+ * Exchange logical sides while preserving each motor's electrical polarity. */
+#define MOTOR_LOGICAL_SIDES {1,1,0,0}
 #else
 #define MOTOR1_SIGN  1
 #define MOTOR2_SIGN  1
 #define MOTOR3_SIGN -1
 #define MOTOR4_SIGN -1
+#define MOTOR_LOGICAL_SIDES {0,0,1,1}
 #endif
 /* To test one channel at a time: 0x01, 0x02, 0x04, 0x08; all four: 0x0f. */
 #define MOTOR_ENABLE_MASK 0x0f

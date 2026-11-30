@@ -620,7 +620,7 @@ static bool spi_init(void)
 static void spi_poll(uint32_t now)
 {
     camera_packet_t packet = {0}, response;
-    uint8_t data[CAMERA_LINK_STATUS_HUB_SIZE]={0};
+    uint8_t data[CAMERA_LINK_STATUS_DIAG_SIZE]={0};
     /* Each exchange <1 ms normally. Reserve SPI for control/status even with no camera. */
     if (!spi_ok || HAL_GPIO_ReadPin(ROBOT_STM_CAMERA_SPI_READY_PORT, ROBOT_STM_CAMERA_SPI_READY_PIN) != GPIO_PIN_SET ||
         now - last_spi < (pending ? 1u : 20u)) return;
@@ -641,9 +641,18 @@ static void spi_poll(uint32_t now)
         camera_write_u16(data + 2, mode.height);
         camera_write_u32(data + 4, mode.interval);
         packet.data = data;
-        packet.length = 8;
+        packet.length = sizeof data;
+        camera_write_u16(data+12,host.device.DevDesc.idVendor);
+        camera_write_u16(data+14,host.device.DevDesc.idProduct);
+        data[16]=host.device.DevDesc.bDeviceClass?host.device.DevDesc.bDeviceClass:
+                 host.device.CfgDesc.Itf_Desc[0].bInterfaceClass;
+        data[17]=host.device.speed;
         if (hub_active) {
             data[8]=hub_ports;data[9]=hub_connected;data[10]=child_port;
+            data[11]=1;
+            camera_write_u16(data+18,child.device.DevDesc.idVendor);
+            camera_write_u16(data+20,child.device.DevDesc.idProduct);
+            data[22]=child.device.CfgDesc.Itf_Desc[0].bInterfaceClass;data[23]=child_phase;
             packet.frame=hub_selection_generation;packet.length=sizeof data;
         }
         last_status = now;

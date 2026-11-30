@@ -2,6 +2,31 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#define ROBOT_WIRING_PROFILE 2
+#include "../stm32/App/board_config.h"
+
+static void motor_mapping_tests(void) {
+    const unsigned side[]=MOTOR_LOGICAL_SIDES;
+    const int signs[]={MOTOR1_SIGN,MOTOR2_SIGN,MOTOR3_SIGN,MOTOR4_SIGN};
+    const int forward[]={200,200},backward[]={-200,-200},left[]={-200,200},right[]={200,-200};
+    for(unsigned i=0;i<4;i++) {
+        assert(side[i]==(i<2?1u:0u));
+        assert(forward[side[i]]*signs[i]==forward[i<2?0:1]*signs[i]);
+        assert(backward[side[i]]*signs[i]==backward[i<2?0:1]*signs[i]);
+        assert(left[side[i]]==-left[i<2?0:1] && right[side[i]]==-right[i<2?0:1]);
+    }
+    puts("PASS V4.2 mapping: fore/aft polarity preserved; turn and arc sides exchanged");
+}
+static void gpio_telemetry_tests(void) {
+    rc_control_t c;rc_frame_t f={RC_STATUS_UPPER_GPIO,1,2,2},decoded={0};
+    rc_parser_t parser={0};uint8_t bytes[RC_FRAME_SIZE];int ready=0;
+    rc_control_init(&c,0);
+    rc_encode(bytes,&f);
+    for(unsigned i=0;i<RC_FRAME_SIZE;i++)ready+=rc_feed(&parser,bytes[i],&decoded);
+    assert(ready==1 && decoded.type==RC_STATUS_UPPER_GPIO && decoded.left==2 && decoded.right==2);
+    assert(!rc_control_command(&c,&decoded,10) && !c.armed && !c.upper_output);
+    puts("PASS GPIO telemetry: CRC round trip; diagnostics cannot arm or turn on loads");
+}
 
 static rc_frame_t frame(uint8_t type,int left,int right) {
     rc_frame_t f={0};f.type=type;f.seq=42;f.left=(int16_t)left;f.right=(int16_t)right;return f;
@@ -171,4 +196,4 @@ static void actuator_tests(void) {
     rc_control_tick(&c,920);assert(c.test_mode==RC_TEST_IDLE && !c.armed);
     puts("PASS actuator: pulse bounds, replay, timed PWM, drive/pump exclusion, emergency stop and lease loss");
 }
-int main(void) {protocol_tests();control_tests();reverse_tests();sensor_frame_tests();upper_tests();actuator_tests();puts("All core tests passed.");return 0;}
+int main(void) {motor_mapping_tests();gpio_telemetry_tests();protocol_tests();control_tests();reverse_tests();sensor_frame_tests();upper_tests();actuator_tests();puts("All core tests passed.");return 0;}

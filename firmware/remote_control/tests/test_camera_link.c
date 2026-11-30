@@ -26,6 +26,17 @@ int main(void)
     packet.data = NULL;
     camera_link_encode(wire, &packet);
     assert(camera_link_decode(wire, &decoded) && decoded.type == CAMERA_LINK_COMMAND && !decoded.length);
+    /* Device identities survive the extended status without changing the
+       fixed wire packet or losing the original 8-byte camera mode prefix. */
+    memset(piece,0,sizeof piece);
+    piece[8]=4;piece[9]=3;piece[10]=2;piece[11]=1;
+    camera_write_u16(piece+12,0x214b);camera_write_u16(piece+14,0x7260);piece[16]=9;
+    camera_write_u16(piece+18,0x0c45);camera_write_u16(piece+20,0x6367);
+    packet.type=CAMERA_LINK_STATUS;packet.length=CAMERA_LINK_STATUS_DIAG_SIZE;packet.data=piece;
+    camera_link_encode(wire,&packet);
+    assert(camera_link_decode(wire,&decoded) && decoded.length==24);
+    assert(decoded.data[11]==1 && decoded.data[16]==9 && camera_read_u16(decoded.data+12)==0x214b);
+    assert(camera_read_u16(decoded.data+18)==0x0c45 && camera_read_u16(decoded.data+20)==0x6367);
     packet.length = CAMERA_LINK_PAYLOAD + 1;
     packet.data = piece;
     camera_link_encode(wire, &packet);
