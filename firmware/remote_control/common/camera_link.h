@@ -15,6 +15,9 @@ enum { CAMERA_LINK_LAST = 1 };
 /* Hub mode keeps the existing packet size and tags frames/requests with the
  * physical port slot, zero for port 1 and one for port 2. */
 enum { CAMERA_LINK_SECOND_PORT = 2, CAMERA_LINK_STATUS_HUB_SIZE = 12 };
+/* Command flags bits 2-3: zero retains the original smallest MJPEG mode. */
+enum { CAMERA_QUALITY_SHIFT = 2, CAMERA_QUALITY_MASK = 3,
+       CAMERA_QUALITY_LOW = 0, CAMERA_QUALITY_STANDARD = 1, CAMERA_QUALITY_HIGH = 2 };
 /* First 12 bytes retain the hub status layout; byte 11 bit 0 marks a hub.
  * 12..17 root VID/PID/class/speed, 18..23 child VID/PID/class/phase. */
 enum { CAMERA_LINK_STATUS_DIAG_SIZE = 24 };

@@ -108,6 +108,29 @@ static void sensorRoutes() {
  });
 #endif
 }
+#ifdef TREE_CAMERA_STM32_HUB
+static void cameraSerialDiagnostic() {
+  static char line[8];
+  static unsigned length=0;
+  for(unsigned budget=12;budget && Serial.available();--budget) {
+    const int ch=Serial.read();
+    if(ch=='\r') continue;
+    if(ch!='\n') {
+      if(length<sizeof line) line[length++]=(char)ch;
+      continue;
+    }
+    if(!otaLocked && length==7 && !memcmp(line,"cam ",4) && line[5]==' ' &&
+       line[4]>='1' && line[4]<='2' && line[6]>='0' && line[6]<='2') {
+      const esp_err_t result=cameras_select(line[4]-'1',line[6]-'0');
+      Serial.printf("CAMERA start %c/%c %s\n",line[4],line[6],esp_err_to_name(result));
+    } else if(length==4 && !memcmp(line,"cam0",4)) {
+      const esp_err_t result=cameras_stop();
+      Serial.printf("CAMERA stop %s\n",esp_err_to_name(result));
+    }
+    length=0;
+  }
+}
+#endif
 static void sensorsStart() {
 #ifdef TREE_SENSOR_USB
  cameras_init();sensorsStarted=true;

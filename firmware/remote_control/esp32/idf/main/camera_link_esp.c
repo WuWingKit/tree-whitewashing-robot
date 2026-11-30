@@ -23,7 +23,7 @@ static int64_t frame_ms, link_ms, state_ms, stop_ms;
 static camera_usb_state_t usb_state;
 static bool enabled, ever_received;
 static bool hub_detected;
-static uint8_t selected_slot, hub_ports, port_mask, active_port;
+static uint8_t selected_slot, selected_quality, hub_ports, port_mask, active_port;
 static uint16_t command_generation, status_generation;
 static bool device_diag;
 static uint16_t root_vid,root_pid,child_vid,child_pid;
@@ -66,7 +66,8 @@ static void receiver(void *arg)
     for (;;) {
         xSemaphoreTake(lock, portMAX_DELAY);
         camera_packet_t command = {.type=CAMERA_LINK_COMMAND,
-            .flags=(enabled?1u:0u)|(selected_slot?CAMERA_LINK_SECOND_PORT:0u),.frame=command_generation};
+            .flags=(enabled?1u:0u)|(selected_slot?CAMERA_LINK_SECOND_PORT:0u)|
+                   (selected_quality<<CAMERA_QUALITY_SHIFT),.frame=command_generation};
         xSemaphoreGive(lock);
         camera_link_encode(spi_tx, &command);
         spi_slave_transaction_t t = {
@@ -133,12 +134,13 @@ void camera_spi_init(void)
     ESP_ERROR_CHECK(xTaskCreate(receiver, "camera_spi", 4096, NULL, 6, NULL) == pdPASS
                     ? ESP_OK : ESP_ERR_NO_MEM);
 }
-void camera_spi_select(bool value, unsigned slot)
+void camera_spi_select(bool value, unsigned slot, unsigned quality)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
-    if (enabled != value || (value && (hub_detected || selected_slot!=slot))) {
+    if (enabled != value || (value && (hub_detected || selected_slot!=slot || selected_quality!=quality))) {
         enabled = value;
         selected_slot=(uint8_t)slot;
+        selected_quality=value?(uint8_t)quality:CAMERA_QUALITY_LOW;
         ++command_generation;
         partial = frame_len = 0;
         if (!value) stop_ms = now_ms();
@@ -186,7 +188,11 @@ cJSON *camera_spi_status(int id)
     cJSON_AddNumberToObject(o, "hub_ports", connected ? hub_ports : 0);
     cJSON_AddNumberToObject(o, "hub_port", slot+1);
     cJSON_AddBoolToObject(o, "streaming", present && selected && matching && usb_state==CAMERA_USB_STREAMING);
-    cJSON_AddNumberToObject(o, "selected", selected ? 0 : -1);
+    cJSON_AddNumberToObject(o, "selected", selected ? selected_quality : -1);
+    if (matching && width && height) {
+        cJSON_AddNumberToObject(o, "width", width);
+        cJSON_AddNumberToObject(o, "height", height);
+    }
     cJSON_AddStringToObject(o, "error", !connected?"no SPI data from STM32":matching?states[usb_state]:present?"port connected":"waiting for camera");
     cJSON_AddBoolToObject(o, "start_failed", selected && matching && (usb_state==CAMERA_USB_UNSUPPORTED || usb_state==CAMERA_USB_ERROR));
     cJSON_AddNumberToObject(o, "frames", frames[slot]);
@@ -196,13 +202,18 @@ cJSON *camera_spi_status(int id)
     else cJSON_AddNullToObject(o, "frame_age_ms");
     cJSON *formats = cJSON_AddArrayToObject(o, "formats");
     if (present && (hub_detected || (width && height))) {
-        cJSON *f = cJSON_CreateObject();
-        cJSON_AddItemToArray(formats, f);
-        cJSON_AddNumberToObject(f, "index", 0);
-        cJSON_AddNumberToObject(f, "width", matching?width:0);
-        cJSON_AddNumberToObject(f, "height", matching?height:0);
-        cJSON_AddStringToObject(f, "encoding", "MJPEG");
-        cJSON_AddNumberToObject(f, "default_fps", matching && interval ? 10000000.0 / interval : 0);
+        const char *profiles[] = {"流畅 · 最低分辨率", "均衡 · 优先 320×240", "清晰 · 最高 640×480"};
+        const unsigned count = hub_detected ? CAMERA_QUALITY_HIGH + 1u : 1u;
+        for (unsigned index = 0; index < count; ++index) {
+            cJSON *f = cJSON_CreateObject();
+            cJSON_AddItemToArray(formats, f);
+            cJSON_AddNumberToObject(f, "index", index);
+            cJSON_AddNumberToObject(f, "width", hub_detected ? 0 : width);
+            cJSON_AddNumberToObject(f, "height", hub_detected ? 0 : height);
+            cJSON_AddStringToObject(f, "encoding", "MJPEG");
+            if (hub_detected) cJSON_AddStringToObject(f, "label", profiles[index]);
+            cJSON_AddNumberToObject(f, "default_fps", matching && interval ? 10000000.0 / interval : 0);
+        }
     }
     xSemaphoreGive(lock);
     return o;

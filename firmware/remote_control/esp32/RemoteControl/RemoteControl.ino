@@ -158,6 +158,9 @@ void loop() {
     else if(!token) sendFrame(RC_STOP);
   }
   server.handleClient();
+#ifdef TREE_CAMERA_STM32_HUB
+  cameraSerialDiagnostic();
+#endif
   static uint32_t lastLog=0;static bool bootValidated=false;
   if(!bootValidated && now>2500u) {
     esp_ota_img_states_t state;

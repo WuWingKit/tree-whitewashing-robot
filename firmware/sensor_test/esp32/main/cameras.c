@@ -18,6 +18,7 @@
 #include "usb_camera_config.h"
 #ifdef TREE_CAMERA_SPI
 #include "camera_link_esp.h"
+#include "src/camera_link.h"
 #define LOCAL_CAMERAS 1
 #else
 #define LOCAL_CAMERAS 2
@@ -353,10 +354,10 @@ cJSON *cameras_json(void) {
 }
 esp_err_t cameras_select(int id,int format) {
 #if defined(TREE_CAMERA_STM32_HUB)
- if((id!=0 && id!=1) || format!=0) return ESP_ERR_INVALID_ARG;
- camera_spi_select(true,(unsigned)id);return ESP_OK;
+ if((id!=0 && id!=1) || format<0 || format>CAMERA_QUALITY_HIGH) return ESP_ERR_INVALID_ARG;
+ camera_spi_select(true,(unsigned)id,(unsigned)format);return ESP_OK;
 #elif defined(TREE_CAMERA_SPI)
- if(id==1 && format==0) { camera_spi_select(true,0); return ESP_OK; }
+ if(id==1 && format==0) { camera_spi_select(true,0,0); return ESP_OK; }
 #endif
  if(id<0 || id>=LOCAL_CAMERAS || format<0) return ESP_ERR_INVALID_ARG;
  xSemaphoreTake(lock,portMAX_DELAY);
@@ -368,7 +369,7 @@ esp_err_t cameras_select(int id,int format) {
 }
 esp_err_t cameras_stop(void) {
 #ifdef TREE_CAMERA_SPI
- camera_spi_select(false,0);
+ camera_spi_select(false,0,0);
 #endif
  command_t c={.type=3};return xQueueSend(commands,&c,0)==pdTRUE?ESP_OK:ESP_ERR_TIMEOUT;
 }
