@@ -31,6 +31,48 @@ static uint16_t applied_test_seq;
 static bool limits_verified;
 static uint16_t limits_released, limits_observed, limits_sample;
 static uint32_t limits_sample_at;
+static uint32_t servo_at, slide_at;
+static uint16_t servo_position=1500, slide_hz;
+static uint8_t servo_index=15;
+static bool servo_uart_active;
+static char servo_packet[15]="#255P1500T0100!";
+
+bool upper_servo_uart_busy(void) { return servo_uart_active; }
+
+static void servo_service(void) {
+    if(!servo_uart_active) return;
+    if(servo_index<sizeof servo_packet) {
+        if(USART1->SR&USART_SR_TXE) USART1->DR=(uint8_t)servo_packet[servo_index++];
+    } else if(USART1->SR&USART_SR_TC) {
+        GPIOB->BSRR=GPIO_PIN_6;
+        GPIOB->MODER=(GPIOB->MODER&~(3u<<12))|(1u<<12);
+#ifdef TREE_F407_UVC
+        GPIOA->MODER=(GPIOA->MODER&~(3u<<18))|(2u<<18);
+#endif
+        servo_uart_active=false;
+    }
+}
+
+static void servo_jog(uint32_t now) {
+    if(servo_uart_active || !(USART1->SR&USART_SR_TC) || now-servo_at<100u) return;
+    int next=(int)servo_position+((int16_t)control.test_value>0?20:-20);
+    if(next<600 || next>2400) return;
+    servo_position=(uint16_t)next;
+    for(unsigned i=9;i>5;--i) {servo_packet[i-1]=(char)('0'+next%10);next/=10;}
+#ifdef TREE_F407_UVC
+    /* Keep camera debug text and ZP10S frames on their respective TX pins. */
+    GPIOA->BSRR=GPIO_PIN_9;
+    GPIOA->MODER=(GPIOA->MODER&~(3u<<18))|(1u<<18);
+#endif
+    GPIOB->MODER=(GPIOB->MODER&~(3u<<12))|(2u<<12);
+    servo_index=0;servo_uart_active=true;servo_at=now;
+}
+
+static void slide_rate(uint16_t hz) {
+    const uint32_t ticks=(1000000u+hz-1u)/hz;
+    TIM8->ARR=ticks-1u;
+    TIM8->CCR1=ticks/2u;
+}
 
 static uint16_t limits_raw(void) {
     return (HAL_GPIO_ReadPin(ROBOT_LIMIT_LOW_PORT,ROBOT_LIMIT_LOW_PIN)==GPIO_PIN_SET?RC_TEST_LIMIT_LOW:0u) |
@@ -41,24 +83,26 @@ static uint16_t limits_raw(void) {
  * stopping pulse output does not release the motor or claim mechanical holding. */
 static void test_stop_outputs(void) {
     TIM8->CCMR1=TIM_OCMODE_FORCED_INACTIVE;TIM8->CR1=TIM_CR1_OPM;
-    TIM4->CCMR1=TIM_OCMODE_FORCED_INACTIVE;TIM4->CR1=0;
     applied_test=RC_TEST_IDLE;
 }
 
 static void test_init(void) {
     GPIO_InitTypeDef g={0};
-    __HAL_RCC_TIM8_CLK_ENABLE();__HAL_RCC_TIM4_CLK_ENABLE();
+    __HAL_RCC_TIM8_CLK_ENABLE();__HAL_RCC_USART1_CLK_ENABLE();
     test_stop_outputs();
     TIM8->PSC=167;TIM8->ARR=4999;TIM8->CCR1=2500; /* 168 MHz -> 200 Hz, 2.5 ms active */
     TIM8->CCER=TIM_CCER_CC1E;TIM8->BDTR=TIM_BDTR_MOE;
-    TIM4->PSC=83;TIM4->ARR=19999;TIM4->CCER=TIM_CCER_CC1E; /* 84 MHz -> 50 Hz */
+    USART1->BRR=(HAL_RCC_GetPCLK2Freq()+57600u)/115200u;
+    USART1->CR1=USART_CR1_UE|USART_CR1_TE;
+    GPIOB->AFR[0]=(GPIOB->AFR[0]&~(15u<<24))|(7u<<24);
+    GPIOB->BSRR=GPIO_PIN_6;
     g.Mode=GPIO_MODE_AF_PP;g.Pull=GPIO_PULLDOWN;g.Speed=GPIO_SPEED_FREQ_LOW;
     g.Pin=ROBOT_STEP_PULSE_PIN;g.Alternate=GPIO_AF3_TIM8;HAL_GPIO_Init(ROBOT_STEP_PULSE_PORT,&g);
-    g.Pin=ROBOT_SERVO_PIN;g.Alternate=GPIO_AF2_TIM4;HAL_GPIO_Init(ROBOT_SERVO_PORT,&g);
 }
 
 static void test_outputs(uint32_t now) {
     uint16_t raw=limits_raw();
+    servo_service();
     if(!control.armed) limits_verified=false;
     if(control.test_mode==RC_TEST_LIMITS && applied_test==RC_TEST_LIMITS && applied_test_seq==control.test_seq) {
         if(raw!=limits_sample) {limits_sample=raw;limits_sample_at=now;}
@@ -73,21 +117,27 @@ static void test_outputs(uint32_t now) {
         if(!limits_verified || raw!=limits_released || (applied_test!=RC_TEST_IDLE && applied_test_seq==control.test_seq &&
                              !(TIM8->CR1&TIM_CR1_CEN))) control.test_mode=RC_TEST_IDLE;
     }
-    if(applied_test!=RC_TEST_IDLE && (!control.test_mode || applied_test_seq!=control.test_seq))
+    if(applied_test!=RC_TEST_IDLE && applied_test!=control.test_mode)
         test_stop_outputs();
+    if(control.test_mode==RC_TEST_SERVO) servo_jog(now);
+    if(applied_test==RC_TEST_SLIDE_A || applied_test==RC_TEST_SLIDE_B) {
+        if(now-slide_at>=10u && slide_hz<control.test_value) {
+            uint32_t next=(uint32_t)slide_hz+100u;
+            slide_hz=(uint16_t)(next<control.test_value?next:control.test_value);
+            slide_rate(slide_hz);slide_at=now;
+        }
+    }
     if(!control.test_mode || applied_test!=RC_TEST_IDLE) return;
     if(control.test_mode==RC_TEST_LIMITS) {
         limits_verified=false;limits_released=limits_sample=raw;limits_observed=0;limits_sample_at=now;
-    } else if(control.test_mode==RC_TEST_SERVO) {
-        TIM4->CCR1=20000u-control.test_value;TIM4->EGR=TIM_EGR_UG;
-        TIM4->CCMR1=TIM_OCMODE_PWM2;TIM4->CR1=TIM_CR1_CEN;
-    } else {
+    } else if(control.test_mode!=RC_TEST_SERVO) {
         HAL_GPIO_WritePin(ROBOT_STEP_DIRECTION_PORT,ROBOT_STEP_DIRECTION_PIN,
             control.test_mode==RC_TEST_SLIDE_A?GPIO_PIN_SET:GPIO_PIN_RESET);
-        /* One-pulse mode with repetition counter bounds the total pulses in hardware.
-         * PWM2 holds the line low for DIR setup and returns low at the final update. */
-        TIM8->RCR=control.test_value-1u;TIM8->EGR=TIM_EGR_UG;
-        TIM8->CCMR1=TIM_OCMODE_PWM2;TIM8->CR1=TIM_CR1_OPM|TIM_CR1_CEN;
+        slide_hz=control.test_value<200u?control.test_value:200u;slide_at=now;
+        TIM8->CR1=TIM_CR1_ARPE;TIM8->RCR=0;
+        TIM8->CCMR1=TIM_OCMODE_PWM2|TIM_CCMR1_OC1PE;
+        slide_rate(slide_hz);TIM8->EGR=TIM_EGR_UG;
+        TIM8->CR1=TIM_CR1_ARPE|TIM_CR1_CEN;
     }
     applied_test=control.test_mode;applied_test_seq=control.test_seq;
 }
@@ -265,7 +315,7 @@ void robot_control_poll(void) {
 #else
                 if(frame.type==RC_STOP || frame.type==RC_ARM) limits_verified=false;
                 if(frame.type==RC_ACTUATOR && (frame.left==RC_TEST_SLIDE_A || frame.left==RC_TEST_SLIDE_B) &&
-                   (!limits_verified || limits_raw()!=limits_released)) continue;
+                   (!limits_verified || limits_released!=0 || limits_raw()!=0)) continue;
 #endif
                 rc_control_command(&control,&frame,now);
             }
@@ -292,8 +342,8 @@ void robot_control_poll(void) {
             }
             frame.type=RC_STATUS_ACTUATOR;frame.seq=control.test_seq;
             { uint16_t raw=limits_raw();
-              frame.left=applied_test;frame.right=RC_TEST_TAG|RC_TEST_PWM_READY|(raw<<4);
-              if(limits_verified) frame.right|=RC_TEST_SLIDE_READY;
+              frame.left=applied_test;frame.right=RC_TEST_TAG|RC_TEST_SERVO_READY|(raw<<4);
+              if(limits_verified && limits_released==0) frame.right|=RC_TEST_SLIDE_READY;
               if(limits_verified || applied_test==RC_TEST_LIMITS) frame.right|=raw^limits_released;
             }
             rc_encode(raw,&frame);(void)uart_send_frame(raw);
