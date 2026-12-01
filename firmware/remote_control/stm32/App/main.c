@@ -114,6 +114,7 @@ static void test_outputs(uint32_t now) {
         }
     }
     if(control.test_mode==RC_TEST_SLIDE_A || control.test_mode==RC_TEST_SLIDE_B) {
+        if(raw!=limits_released) limits_verified=false;
         if(!limits_verified || raw!=limits_released || (applied_test!=RC_TEST_IDLE && applied_test_seq==control.test_seq &&
                              !(TIM8->CR1&TIM_CR1_CEN))) control.test_mode=RC_TEST_IDLE;
     }
@@ -393,3 +394,4 @@ int main(void) {
 #endif
     }
 }
+
