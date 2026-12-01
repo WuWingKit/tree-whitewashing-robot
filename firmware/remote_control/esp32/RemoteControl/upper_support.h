@@ -56,7 +56,7 @@ static String testJSON() {
   return String("{\"available\":")+(live?"true":"false")+
     ",\"pending\":"+(testPending?"true":"false")+
     ",\"mode\":"+(live?String(mcuTestMode):String("null"))+
-    ",\"pwm\":"+((live && (mcuTestFlags&RC_TEST_PWM_READY))?"true":"false")+
+    ",\"servo\":"+((live && (mcuTestFlags&RC_TEST_SERVO_READY))?"true":"false")+
     ",\"slide\":"+((live && (mcuTestFlags&RC_TEST_SLIDE_READY))?"true":"false")+
     ",\"limit_low\":"+(live?String((mcuTestFlags&RC_TEST_LIMIT_LOW)?"true":"false"):String("null"))+
     ",\"limit_high\":"+(live?String((mcuTestFlags&RC_TEST_LIMIT_HIGH)?"true":"false"):String("null"))+
@@ -66,31 +66,49 @@ static String testJSON() {
 
 static void handleActuatorTest() {
   if(otaLocked) {reply(423,"{\"error\":\"firmware maintenance lock\"}");return;}
-  long t,s,mode,value,confirmed;
+  long t,s,mode,value=0,confirmed;
   if(!numberArg("token",1,2147483647L,t) || !numberArg("seq",1,2147483647L,s) ||
-     !numberArg("mode",RC_TEST_SLIDE_A,RC_TEST_LIMITS,mode)) {
+     !numberArg("mode",RC_TEST_IDLE,RC_TEST_LIMITS,mode)) {
     reply(400,"{\"error\":\"invalid test request\"}");return;
   }
   bool servo=mode==RC_TEST_SERVO;
   bool limits=mode==RC_TEST_LIMITS;
-  if(!numberArg("value",servo?RC_TEST_SERVO_MIN_US:limits?0:1,servo?RC_TEST_SERVO_MAX_US:limits?0:RC_TEST_MAX_STEPS,value) ||
-     (servo && !numberArg("pwm_confirmed",1,1,confirmed))) {
-    reply(400,"{\"error\":\"test value out of range or PWM servo not confirmed\"}");return;
+  bool slide=mode==RC_TEST_SLIDE_A || mode==RC_TEST_SLIDE_B;
+  if(servo && (!numberArg("value",-1,1,value) || !value || !numberArg("servo_confirmed",1,1,confirmed))) {
+    reply(400,"{\"error\":\"confirm unloaded serial servo and select a direction\"}");return;
+  }
+  if(slide) {
+    long pulses,lead,speed;
+    if(!numberArg("pulses_per_turn",200,6400,pulses) ||
+       !(pulses==200 || pulses==400 || pulses==800 || pulses==1600 || pulses==3200 || pulses==6400) ||
+       !numberArg("lead_um",10,100000,lead) || !numberArg("speed_um_s",100,10000,speed)) {
+      reply(400,"{\"error\":\"invalid slide calibration or speed; maximum 10 mm/s\"}");return;
+    }
+    value=pulses*speed/lead;
+    if(value>RC_TEST_MAX_PPS) value=RC_TEST_MAX_PPS;
+    if(value<RC_TEST_MIN_PPS) {reply(400,"{\"error\":\"requested pulse frequency is below 16 Hz\"}");return;}
   }
   if(!token || (uint32_t)t!=token || (uint32_t)s<=lastWebSeq ||
      (uint32_t)(millis()-lastPC)>=PC_LEASE_MS || !testLive() || !upperLive() || !mcuArmed || mcuEstop || awaitingArm) {
     reply(409,"{\"error\":\"arm and connect compatible STM32 firmware first\"}");return;
   }
-  if(testBusy() || leftDuty || rightDuty || mcuLeft || mcuRight || upperMask || mcuUpperMask) {
+  if(mode==RC_TEST_IDLE) {
+    lastPC=millis();lastWebSeq=(uint32_t)s;testPending=false;
+    sendFrame(RC_ACTUATOR,RC_TEST_IDLE,0);reply(202,"{\"accepted\":true}");return;
+  }
+  if((testBusy() && (limits || (mcuTestMode && mcuTestMode!=mode))) ||
+      leftDuty || rightDuty || mcuLeft || mcuRight || upperMask || mcuUpperMask) {
     reply(409,"{\"error\":\"stop chassis and switch both loads off before jogging\"}");return;
   }
-  if((servo && !(mcuTestFlags&RC_TEST_PWM_READY)) ||
-     (!servo && !limits && (!(mcuTestFlags&RC_TEST_SLIDE_READY) || (mcuTestFlags&(RC_TEST_LIMIT_LOW|RC_TEST_LIMIT_HIGH))))) {
+  if((servo && !(mcuTestFlags&RC_TEST_SERVO_READY)) ||
+     (slide && (!(mcuTestFlags&RC_TEST_SLIDE_READY) || (mcuTestFlags&(RC_TEST_LIMIT_LOW|RC_TEST_LIMIT_HIGH))))) {
     reply(409,"{\"error\":\"test unavailable or slide limit active\"}");return;
   }
   lastPC=millis();lastWebSeq=(uint32_t)s;
   sendFrame(RC_DRIVE);sendUpper();
-  pendingTestSeq=sendFrame(RC_ACTUATOR,(int16_t)mode,(int16_t)value);testQueuedAt=lastPC;testPending=true;
+  if(testPending) {reply(202,"{\"accepted\":true}");return;}
+  const uint16_t sent=sendFrame(RC_ACTUATOR,(int16_t)mode,(int16_t)value);
+  if(!testBusy()) {pendingTestSeq=sent;testQueuedAt=lastPC;testPending=true;}
   reply(202,"{\"accepted\":true}");
 }
 static void handleUpper() {

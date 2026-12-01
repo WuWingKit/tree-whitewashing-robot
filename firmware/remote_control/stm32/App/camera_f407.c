@@ -97,6 +97,8 @@ static void debug_camera_modes(const USBH_HandleTypeDef *h, char *out, size_t ca
         offset+=len;
     }
 }
+extern bool upper_servo_uart_busy(void);
+
 static void debug_poll(uint32_t now)
 {
     static uint32_t last_ms;
@@ -125,7 +127,8 @@ static void debug_poll(uint32_t now)
         pos = 0;
         length = written > 0 && written < sizeof line ? (unsigned)written : 0;
     }
-    if (pos < length && (USART1->SR & USART_SR_TXE)) USART1->DR = (uint8_t)line[pos++];
+    if (pos < length && !upper_servo_uart_busy() && (USART1->SR & USART_SR_TXE))
+        USART1->DR = (uint8_t)line[pos++];
 }
 
 static bool find_mjpeg(const uint8_t *cfg, uint16_t length, video_mode_t *best)
