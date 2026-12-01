@@ -16,6 +16,8 @@ typedef struct {
     uint8_t test_mode, test_seen;
     uint16_t test_seq, test_value;
     uint32_t test_started;
+    uint16_t clamp_us,clamp_seq;
+    uint8_t clamp_seen;
 } rc_control_t;
 void rc_control_init(rc_control_t *c,uint32_t now);
 void rc_control_stop(rc_control_t *c,uint32_t now);

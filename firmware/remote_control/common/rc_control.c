@@ -8,6 +8,7 @@ void rc_control_init(rc_control_t *c,uint32_t now) {
 void rc_control_stop(rc_control_t *c,uint32_t now) {
     unsigned i;c->armed=0;c->upper_output=0;c->upper_seen=0;
     c->test_mode=RC_TEST_IDLE;c->test_seen=0;
+    c->clamp_us=0;c->clamp_seen=0;
     for(i=0;i<2;i++) {
         if(c->output[i]) c->zero_since[i]=now;
         c->target[i]=0;c->output[i]=0;
@@ -27,11 +28,31 @@ int rc_control_command(rc_control_t *c,const rc_frame_t *f,uint32_t now) {
         if(c->test_mode && f->left) return 0;
         /* A duplicated/old upper command cannot extend its own lease. */
         if(c->upper_seen && (int16_t)(f->seq-c->upper_seq)<=0) return 0;
-        c->upper_output=(uint8_t)f->left;c->upper_seen=1;c->upper_seq=f->seq;
+        /* During an admitted work move the host sends zero upper heartbeats;
+         * only the local work state owns the pump until completion or STOP. */
+        c->upper_output=RC_IS_SPRAY(c->test_mode)?RC_UPPER_MASK:(uint8_t)f->left;
+        c->upper_seen=1;c->upper_seq=f->seq;
         c->last_upper=now;c->last_seq=f->seq;return 1;
     }
-    if(f->type==RC_ACTUATOR) {
+    if(f->type==RC_CLAMP) {
         if(!c->armed || c->estop || c->test_mode || c->upper_output ||
+           c->target[0] || c->target[1] || c->output[0] || c->output[1] || f->right!=1 ||
+           f->left<RC_TEST_SERVO_MIN_US || f->left>RC_TEST_SERVO_MAX_US) return 0;
+        if(c->clamp_seen && (int16_t)(f->seq-c->clamp_seq)<=0) return 0;
+        c->clamp_us=(uint16_t)f->left;c->clamp_seq=f->seq;c->clamp_seen=1;c->last_seq=f->seq;return 1;
+    }
+    if(f->type==RC_WORK) {
+        if(!c->armed || c->estop || c->test_mode || !c->clamp_us || c->upper_output ||
+           c->target[0] || c->target[1] || c->output[0] || c->output[1] ||
+           f->left<1 || f->left>RC_WORK_MAX_STEPS || f->right<0 || f->right>3) return 0;
+        if(c->test_seen && (int16_t)(f->seq-c->test_seq)<=0) return 0;
+        c->test_mode=(uint8_t)(RC_WORK_MOVE_A+f->right);
+        c->test_value=(uint16_t)f->left;c->test_seq=f->seq;c->test_seen=1;c->test_started=now;
+        c->upper_output=RC_IS_SPRAY(c->test_mode)?RC_UPPER_MASK:0;
+        c->upper_seen=1;c->last_upper=now;c->last_seq=f->seq;return 1;
+    }
+    if(f->type==RC_ACTUATOR) {
+        if(!c->armed || c->estop || c->test_mode || c->clamp_us || c->upper_output ||
            c->target[0] || c->target[1] || c->output[0] || c->output[1]) return 0;
         if(c->test_seen && (int16_t)(f->seq-c->test_seq)<=0) return 0;
         if(f->left==RC_TEST_SERVO) {
@@ -51,7 +72,7 @@ int rc_control_command(rc_control_t *c,const rc_frame_t *f,uint32_t now) {
         rc_control_stop(c,now);c->armed=1;c->last_drive=now;c->last_seq=f->seq;return 1;
     }
     if(f->type!=RC_DRIVE || !c->armed || c->estop) return 0;
-    if(c->test_mode && (f->left || f->right)) return 0;
+    if((c->test_mode || c->clamp_us) && (f->left || f->right)) return 0;
     c->target[0]=f->left;c->target[1]=f->right;
     c->last_drive=now;c->last_seq=f->seq;
     /* Zero commands stop immediately but keep the session armed. */
@@ -67,6 +88,9 @@ void rc_control_tick(rc_control_t *c,uint32_t now) {
     unsigned i;
     if(!c->armed || c->estop || (uint32_t)(now-c->last_drive)>=RC_TIMEOUT_MS ||
        (c->upper_seen && (uint32_t)(now-c->last_upper)>=RC_TIMEOUT_MS)) {
+        rc_control_stop(c,now);return;
+    }
+    if(RC_IS_WORK(c->test_mode) && (uint32_t)(now-c->test_started)>=RC_WORK_MAX_MS) {
         rc_control_stop(c,now);return;
     }
     if((c->test_mode==RC_TEST_SERVO && (uint32_t)(now-c->test_started)>=RC_TEST_SERVO_MS) ||

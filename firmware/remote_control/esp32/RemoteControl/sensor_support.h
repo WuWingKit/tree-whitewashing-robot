@@ -75,7 +75,7 @@ static void sensorRoutes() {
 #else
   json+="[]";
 #endif
-  json+=",\"usb\":";
+  json+=",\"sensor_guard\":"+sensorGuardJSON()+",\"usb\":";
 #ifdef TREE_SENSOR_USB
   cJSON *u=usb_diagnostics_json();char *usbText=cJSON_PrintUnformatted(u);
   json+=usbText?usbText:"{}";free(usbText);cJSON_Delete(u);

@@ -8,14 +8,26 @@ extern "C" {
 #define RC_FRAME_SIZE 12u
 #define RC_VERSION 1u
 enum { RC_DRIVE=1, RC_STOP=2, RC_ARM=3, RC_UPPER=4, RC_ACTUATOR=5,
+       RC_GUARD_CONFIG=6, RC_GUARD_ENABLE=7, RC_WORK=8, RC_CLAMP=9,
        RC_STATUS_DISARMED=0x80, RC_STATUS_ARMED=0x81, RC_STATUS_ESTOP=0x82,
        RC_STATUS_UPPER=0x83, RC_STATUS_CAMERA=0x84, RC_STATUS_ACTUATOR=0x85,
-       RC_STATUS_UPPER_GPIO=0x86 };
+       RC_STATUS_UPPER_GPIO=0x86, RC_STATUS_GUARD=0x87, RC_STATUS_CLAMP=0x88 };
+#define RC_CLAMP_TAG 0x0200
+/* RC_CLAMP left=calibrated pulse, right=1. Retained PWM belongs to the armed
+ * local controller; STOP/lease/estop remove it. Status is a command, not angle feedback. */
 /* Optional diagnostics: left=CH1/CH2 output latch mask (ODR), right=input
  * pin mask (IDR). Neither is load voltage, gate voltage or motor feedback. */
 /* One-shot bench test: left=mode; right=steps or pulse width in microseconds.
  * Report: left=active mode, low bits of right=limits/config, seq=last accepted test. */
-enum { RC_TEST_IDLE=0, RC_TEST_SLIDE_A=1, RC_TEST_SLIDE_B=2, RC_TEST_SERVO=3, RC_TEST_LIMITS=4 };
+enum { RC_TEST_IDLE=0, RC_TEST_SLIDE_A=1, RC_TEST_SLIDE_B=2, RC_TEST_SERVO=3, RC_TEST_LIMITS=4,
+       RC_WORK_MOVE_A=5, RC_WORK_MOVE_B=6, RC_WORK_SPRAY_A=7, RC_WORK_SPRAY_B=8 };
+/* RC_WORK: left=1..10000 calibrated steps; right bit0=direction B, bit1=pump.
+ * Runs locally in <=200-pulse hardware bursts, with the existing 300ms lease.
+ * Only the sensor-guarded STM32 integration may admit this command. */
+#define RC_WORK_MAX_STEPS 10000
+#define RC_WORK_MAX_MS 55000u
+#define RC_IS_WORK(mode) ((mode)>=RC_WORK_MOVE_A && (mode)<=RC_WORK_SPRAY_B)
+#define RC_IS_SPRAY(mode) ((mode)==RC_WORK_SPRAY_A || (mode)==RC_WORK_SPRAY_B)
 #define RC_TEST_MAX_STEPS 200
 #define RC_TEST_SERVO_MIN_US 1400
 #define RC_TEST_SERVO_MAX_US 1600

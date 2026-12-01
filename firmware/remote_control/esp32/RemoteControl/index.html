@@ -143,7 +143,7 @@ async function poll(){
  motionButtons();
  const t=testState;
  const pin=v=>v?'高':'低';
- const modes=['空闲','方向 A','方向 B','舵机脉宽输出','限位检查中'];
+ const modes=['空闲','方向 A','方向 B','舵机脉宽输出','限位检查中','定步移动 A','定步移动 B','喷涂升降 A','喷涂升降 B'];
  byId('testStatus').textContent=t?.available?
   `状态：${t.pending?'等待 STM32 确认':modes[t.mode]||'空闲'}\n下限 PB7：${pin(t.low_pin_high)}　上限 PB4：${pin(t.high_pin_high)}\n`+
   (t.slide?(t.limit_low||t.limit_high?'有开关触发，滑台已禁止点动。':'限位检查通过，可以点动。'):

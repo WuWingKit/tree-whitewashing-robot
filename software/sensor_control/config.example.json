@@ -1,0 +1,57 @@
+{
+  "robot_url": "http://192.168.4.1",
+  "camera_topology": "stm32-hub",
+  "cameras": {
+    "front": {"id": 0, "format": 1, "roi": [0.05, 0.05, 0.9, 0.9], "aim_x": 0.5, "swap_rb": true, "white_balance_bgr": [1.0, 1.0, 1.0]},
+    "work": {"id": 1, "format": 1, "roi": [0.1, 0.1, 0.8, 0.8], "aim_x": 0.5, "swap_rb": true, "white_balance_bgr": [1.0, 1.0, 1.0]}
+  },
+  "vision": {
+    "calibrated": false,
+    "foreground_hsv_ranges": [[[0, 40, 25], [35, 255, 240]], [[0, 0, 60], [179, 65, 245]]],
+    "white_hsv_low": [0, 0, 150],
+    "white_hsv_high": [179, 65, 245],
+    "min_area_fraction": 0.015,
+    "max_area_fraction": 0.4,
+    "min_aspect_ratio": 1.5,
+    "min_fill_fraction": 0.45,
+    "min_roi_pixels": 150,
+    "coverage_needs_below": 0.2,
+    "coverage_done_above": 0.8,
+    "max_frame_age_ms": 600,
+    "camera_switch_timeout_s": 10,
+    "confirmation_frames": 3,
+    "center_tolerance": 0.04
+  },
+  "guard": {
+    "calibrated": false,
+    "target_min": 30,
+    "target_max": 50,
+    "front_min": 25,
+    "rear_min": 25,
+    "max_age_ms": 250,
+    "spread_mm": 5,
+    "target_sensor_to_nozzle_mm": null
+  },
+  "alignment": {
+    "calibrated": false,
+    "matrix": [[0.0, 0.0], [0.0, 0.0]],
+    "max_duty": 80,
+    "target_mm": 40,
+    "distance_tolerance_mm": 3,
+    "timeout_s": 20,
+    "seek_duty": 0,
+    "seek_timeout_s": 20
+  },
+  "motion": {
+    "calibrated": false,
+    "axis_reference_confirmed": false,
+    "clamp_open_confirmed": false,
+    "clamp_open_us": 1500,
+    "clamp_close_us": 1500,
+    "clamp_settle_s": 1.0,
+    "travel_steps": null,
+    "spray_direction": 0,
+    "verify_delay_s": 1.0,
+    "operation_timeout_s": 54
+  }
+}

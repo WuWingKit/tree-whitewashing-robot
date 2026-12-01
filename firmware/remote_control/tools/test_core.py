@@ -6,9 +6,11 @@ import subprocess
 from prepare import ROOT
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument("--cc", default="msvc");p.add_argument("--suite",choices=["core","ota","camera"],default="core");a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument("--cc", default="msvc");p.add_argument("--suite",choices=["core","ota","camera","guard"],default="core");a=p.parse_args()
     out=ROOT/"stm32/build/tests";out.mkdir(parents=True,exist_ok=True)
-    if a.suite == "camera":
+    if a.suite == "guard":
+        src = [ROOT/"tests/test_sensor_guard.c", ROOT/"common/rc_sensor_guard.c",ROOT/"common/rc_control.c"]
+    elif a.suite == "camera":
         src = [ROOT/"tests/test_camera_link.c", ROOT/"common/camera_link.c"]
     else:
         src = [ROOT/("tests/test_core.c" if a.suite=="core" else "tests/test_ota_image.c"),

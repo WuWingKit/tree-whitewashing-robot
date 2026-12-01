@@ -12,8 +12,8 @@
 #include "src/rc_ota_image.h"
 #include "ota_ui.h"
 
-#define DUAL_CAMERA_VERSION "0.6.1-spi-diagnostics"
-#define STM32_HUB_VERSION "0.6.4-hub-color-corrected"
+#define DUAL_CAMERA_VERSION "0.7.0-sensor-control-spi"
+#define STM32_HUB_VERSION "0.7.0-sensor-control-hub"
 #if defined(TREE_CAMERA_STM32_HUB)
 static const char *FW_VERSION=STM32_HUB_VERSION;
 #elif defined(TREE_CAMERA_SPI)

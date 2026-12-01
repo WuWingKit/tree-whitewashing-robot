@@ -25,6 +25,8 @@ __pycache__/
 Thumbs.db
 build/
 dist/
+/firmware/remote_control/esp32/RemoteControl/src/
+/software/sensor_control/config.local.json
 
 # Current public snapshot; local history and build tools remain on disk.
 en/

@@ -19,7 +19,7 @@ def build(keil, profile):
     includes = [ROOT/"stm32/App", ROOT/"common", ROOT/"stm32/.vendor/CORE",
                 ROOT/"stm32/.vendor/USER", ROOT/"stm32/.vendor/HALLIB/STM32F4xx_HAL_Driver/Inc"]
     sources = [ROOT/"stm32/App/main.c", ROOT/"stm32/App/tof.c", ROOT/"common/rc_protocol.c", ROOT/"common/rc_control.c",
-               ROOT/"stm32/.vendor/USER/system_stm32f4xx.c"]
+               ROOT/"common/rc_sensor_guard.c", ROOT/"stm32/.vendor/USER/system_stm32f4xx.c"]
     sources += [ROOT/"stm32/.vendor/HALLIB/STM32F4xx_HAL_Driver/Src"/(s+".c") for s in HAL_NAMES]
     if profile == "pcb_v2":
         usb_host = ROOT/"stm32/.vendor/usb-host/Core"

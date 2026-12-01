@@ -399,6 +399,11 @@
               <FileType>1</FileType>
               <FilePath>..\common\rc_control.c</FilePath>
             </File>
+            <File>
+              <FileName>rc_sensor_guard.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../common/rc_sensor_guard.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -889,6 +894,11 @@
               <FileType>1</FileType>
               <FilePath>..\common\rc_control.c</FilePath>
             </File>
+            <File>
+              <FileName>rc_sensor_guard.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../common/rc_sensor_guard.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -1378,6 +1388,11 @@
               <FileName>rc_control.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\common\rc_control.c</FilePath>
+            </File>
+            <File>
+              <FileName>rc_sensor_guard.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../common/rc_sensor_guard.c</FilePath>
             </File>
           </Files>
         </Group>

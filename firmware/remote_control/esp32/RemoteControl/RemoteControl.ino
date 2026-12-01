@@ -30,7 +30,7 @@ static uint32_t lastUpperMCU=0;
 static uint16_t mcuUpperSeq=0;
 static bool seenUpper=false;
 static uint32_t lastTestMCU=0,testQueuedAt=0;
-static uint16_t mcuTestFlags=0,pendingTestSeq=0;
+static uint16_t mcuTestFlags=0,pendingTestSeq=0,mcuTestReportSeq=0;
 static uint8_t mcuTestMode=0;
 static bool seenTest=false,testPending=false;
 static void receiveSTM();
@@ -55,9 +55,11 @@ static bool numberArg(const char *key,long min,long max,long &out) {
 static void sensorBeginMaintenance();
 static bool sensorMaintenanceReady();
 static bool upperMaintenanceReady();
+static String sensorGuardJSON();
 #include "ota_support.h"
 #include "sensor_support.h"
 #include "upper_support.h"
+#include "guard_support.h"
 static void handleArm() {
   if(otaLocked) {reply(423,"{\"error\":\"firmware maintenance lock\"}");return;}
   uint32_t now=millis();
@@ -87,6 +89,7 @@ static void handleDrive() {
   }
   if(requestedUpper && !upperLive()) {stopAll();reply(503,"{\"error\":\"upper-control STM32 firmware offline or incompatible\"}");return;}
   if((l || r || requestedUpper) && testBusy()) {reply(409,"{\"error\":\"actuator test in progress\"}");return;}
+  if((l || r) && clampLive() && mcuClampUS) {reply(409,"{\"error\":\"retained clamp active; stop before chassis motion\"}");return;}
   lastPC=now;lastWebSeq=(uint32_t)s;leftDuty=(int16_t)l;rightDuty=(int16_t)r;
   upperMask=requestedUpper;
   sendFrame(RC_DRIVE,leftDuty,rightDuty);
@@ -99,7 +102,8 @@ static void handleStatus() {
     ",\"owner\":"+(token?"true":"false")+",\"left\":"+String(mcuLeft)+
     ",\"right\":"+String(mcuRight)+",\"version\":\""+FW_VERSION+
     "\",\"maintenance\":"+(otaLocked?"true":"false")+",\"uart_bytes\":"+String(uartBytes)+
-    ",\"uart_frames\":"+String(uartFrames)+",\"upper\":"+upperJSON()+",\"actuator_test\":"+testJSON()+",\"tof\":"+sensorRangeJSON()+"}");
+    ",\"uart_frames\":"+String(uartFrames)+",\"upper\":"+upperJSON()+",\"actuator_test\":"+testJSON()+
+    ",\"sensor_guard\":"+sensorGuardJSON()+",\"clamp\":"+clampJSON()+",\"tof\":"+sensorRangeJSON()+"}");
 }
 void setup() {
   Serial.begin(115200);
@@ -115,7 +119,7 @@ void setup() {
   server.on("/api/stop",HTTP_POST,[](){stopAll();reply(200,"{\"stopped\":true}");});
   server.on("/api/status",HTTP_GET,handleStatus);
   otaRoutes();
-  sensorsStart();sensorRoutes();
+  sensorsStart();sensorRoutes();guardRoutes();
   server.onNotFound([](){reply(404,"{\"error\":\"not found\"}");});
   server.begin();Serial.print("Open http://");Serial.println(WiFi.softAPIP());
   Serial.printf("Firmware %s; %s; slot=0x%lx\n",FW_VERSION,RC_OTA_MARKER,
@@ -128,8 +132,15 @@ static void receiveSTM() {
     if(!rc_feed(&parser,byte,&f)) continue;
     uartFrames++;
     sensorReceive(f);
-    if(f.type==RC_STATUS_ACTUATOR && (f.right&0xff00)==RC_TEST_TAG && f.left>=0 && f.left<=RC_TEST_LIMITS) {
-      seenTest=true;lastTestMCU=millis();mcuTestFlags=(uint16_t)f.right;mcuTestMode=(uint8_t)f.left;
+    if(f.type==RC_STATUS_GUARD && ((uint16_t)f.left&0xff00u)==RC_GUARD_TAG && f.right>=0 && f.right<=RC_GUARD_OUTSIDE) {
+      seenGuard=true;lastGuardMCU=millis();mcuGuardFlags=(uint16_t)f.left;mcuGuardReason=(unsigned)f.right;
+    }
+    if(f.type==RC_STATUS_CLAMP && f.right==RC_CLAMP_TAG &&
+       (!f.left || (f.left>=RC_TEST_SERVO_MIN_US && f.left<=RC_TEST_SERVO_MAX_US))) {
+      seenClamp=true;lastClampMCU=millis();mcuClampUS=(uint16_t)f.left;mcuClampSeq=f.seq;
+    }
+    if(f.type==RC_STATUS_ACTUATOR && (f.right&0xff00)==RC_TEST_TAG && f.left>=0 && f.left<=RC_WORK_SPRAY_B) {
+      seenTest=true;lastTestMCU=millis();mcuTestFlags=(uint16_t)f.right;mcuTestMode=(uint8_t)f.left;mcuTestReportSeq=f.seq;
       if(testPending && f.seq==pendingTestSeq) testPending=false;
     }
     if(f.type==RC_STATUS_UPPER && f.right==RC_UPPER_STATUS_TAG && f.left>=0 && f.left<=3) {

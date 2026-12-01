@@ -54,7 +54,7 @@ static bool readUpperRequest(uint8_t &mask) {
 static String testJSON() {
   bool live=testLive();
   return String("{\"available\":")+(live?"true":"false")+
-    ",\"pending\":"+(testPending?"true":"false")+
+    ",\"pending\":"+(testPending?"true":"false")+",\"report_seq\":"+String(mcuTestReportSeq)+
     ",\"mode\":"+(live?String(mcuTestMode):String("null"))+
     ",\"pwm\":"+((live && (mcuTestFlags&RC_TEST_PWM_READY))?"true":"false")+
     ",\"slide\":"+((live && (mcuTestFlags&RC_TEST_SLIDE_READY))?"true":"false")+
@@ -91,7 +91,7 @@ static void handleActuatorTest() {
   lastPC=millis();lastWebSeq=(uint32_t)s;
   sendFrame(RC_DRIVE);sendUpper();
   pendingTestSeq=sendFrame(RC_ACTUATOR,(int16_t)mode,(int16_t)value);testQueuedAt=lastPC;testPending=true;
-  reply(202,"{\"accepted\":true}");
+  reply(202,String("{\"accepted\":true,\"report_seq\":")+String(pendingTestSeq)+"}");
 }
 static void handleUpper() {
   if(otaLocked) {reply(423,"{\"error\":\"firmware maintenance lock\"}");return;}

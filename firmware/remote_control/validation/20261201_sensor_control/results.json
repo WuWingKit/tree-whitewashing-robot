@@ -1,0 +1,55 @@
+{
+  "date": "2026-12-01",
+  "base_commit": "3d2b52b4ff981d772a58f794bca3a23005f27091",
+  "version": "0.7.0-sensor-control-hub",
+  "checks": {
+    "python_pipeline_tests": {
+      "passed": 11,
+      "failed": 0
+    },
+    "c_core": "passed",
+    "c_sensor_guard_work_clamp": "passed",
+    "c_camera_spi": "passed",
+    "c_ota_image": "passed",
+    "existing_browser_tests": "passed",
+    "sensor_dashboard_js": "passed",
+    "pinmap_generation": "passed",
+    "stm32_armcc5_full_build": "passed",
+    "esp32_idf_5_4_2_full_build": "passed",
+    "headless_dashboard_visual_check": "passed"
+  },
+  "replay": {
+    "source": "synthetic images and simulated actuator reports",
+    "normal": "DONE",
+    "already_white": "SKIPPED",
+    "tof_fault": "FAULT",
+    "real_world_performance_evidence": false
+  },
+  "environment": {
+    "python": "3.13.0",
+    "opencv": "4.13.0",
+    "numpy": "2.5.0"
+  },
+  "artifacts": [
+    {
+      "file": "stm32/build/pcb_v2/remote_control.bin",
+      "bytes": 32048,
+      "sha256": "9a1137f6491ff418ef69af5974aac640ff3a8d43aa047b9ffe9c8f0fd278ed56",
+      "published": false
+    },
+    {
+      "file": "esp32/build/integrated/pcb_v2/app.bin",
+      "bytes": 1055744,
+      "sha256": "b41d8e89ae40f672195194263f9cfda47e7dbe09c872f7dc4b16ad95e106d380",
+      "published": false
+    }
+  ],
+  "device_flashed": false,
+  "physical_actuators_tested": false,
+  "limitations": [
+    "HSV geometry baseline needs real controlled-scene images and calibration",
+    "servo endpoints, slide reference/steps and response matrix require measurements",
+    "no encoder odometry, full automatic homing, pressure/flow feedback or continuous multi-tree navigation",
+    "single-view white fraction does not prove full circumference coverage"
+  ]
+}

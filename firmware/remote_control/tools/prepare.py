@@ -101,7 +101,7 @@ def prepare(materials, usb_host_archive=None):
     groups = target.find("Groups")
     groups.clear()
     source_groups = {
-        "Application": ["App/main.c", "App/tof.c", "../common/rc_protocol.c", "../common/rc_control.c"],
+        "Application": ["App/main.c", "App/tof.c", "../common/rc_protocol.c", "../common/rc_control.c", "../common/rc_sensor_guard.c"],
         "ST CMSIS": [".vendor/CORE/startup_stm32f407xx.s", ".vendor/USER/system_stm32f4xx.c"],
         "ST HAL": [".vendor/HALLIB/STM32F4xx_HAL_Driver/Src/"+s+".c" for s in HAL_NAMES],
     }
@@ -167,7 +167,7 @@ def configure_profile_targets(tree):
 def prepare_sketch():
     sketch = ROOT/"esp32/RemoteControl"
     (sketch/"src").mkdir(exist_ok=True)
-    for name in ["rc_protocol.c", "rc_protocol.h", "rc_ota_image.c", "rc_ota_image.h"]:
+    for name in ["rc_protocol.c", "rc_protocol.h", "rc_ota_image.c", "rc_ota_image.h", "rc_sensor_guard.h"]:
         shutil.copy2(ROOT/"common"/name, sketch/"src"/name)
     html = (sketch/"index.html").read_text(encoding="utf-8")
     assert ')RCWEB"' not in html
