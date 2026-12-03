@@ -2,7 +2,7 @@
 
 侧置环抱式树木涂白机器人项目。STM32F407 负责底盘、上装、三路 ToF 和 USB 相机采集，ESP32-S3 负责 Wi-Fi、车载网页和板间通信。
 
-**当前局域网版本 `0.6.4-hub-color-corrected`**，适用 V4.2 四层板（`pcb_v2`）。两只相机经 STM32 USB2 集线器接入，网页可切换一路实时预览，预览默认修正红蓝通道。
+**当前云端版本 `0.7.12-v42-servo-cam2`**，适用 V4.2 四层板（`pcb_v2`）。支持云端遥控、实时画面及 ESP32 和 STM32 的云端 OTA，并保留车载热点。两只相机经 STM32 USB2 集线器接入，网页可切换一路实时预览，预览默认修正红蓝通道。
 
 ## 实车联调状态
 
@@ -19,6 +19,7 @@
 
 |任务|入口|
 |---|---|
+|云端控制与 ESP32、STM32 固件升级|[云端控制台](https://robot.qianban.cloud/) · [OTA 使用指南](cloud/OTA_GUIDE.md)|
 |V4.2 接线、烧录与 Hub 相机测试|[当前联调说明](firmware/remote_control/PERIPHERAL_DIAGNOSIS_20261130.md)|
 |STM32源码|[main.c](firmware/remote_control/stm32/App/main.c)、[TOF驱动](firmware/remote_control/stm32/App/tof.c)|
 |ESP32源码和网页|[RemoteControl](firmware/remote_control/esp32/RemoteControl/)、[ESP-IDF构建入口](firmware/remote_control/esp32/idf/)|
@@ -34,7 +35,7 @@
 - 搅拌器CH1=PA4、水泵CH2=PG12，网页独立开关，**高电平通电、低电平关闭**；STM32返回GPIO输出指令状态。CH3/4预留，固定关闭。
 - 三只TOF050C/VL6180X分别使用独立软件I²C：PC0/PC1、PD11/PD12、PC4/PC5；错误与过期读数单独标记。
 - 两只 `0C45:6367` 相机经 Hub 接 STM32 USB2（PA11/PA12），STM32 经 SPI 将 MJPEG 帧送到 ESP32-S3。
-- ESP32网页OTA保留，维护时关闭底盘、上装和相机；STM32 OTA、滑台/夹爪自动动作、整机自动作业与视觉定位闭环尚未实现。
+- 云端支持 ESP32 和 STM32 OTA，维护时停车并锁定操控。ESP32 另有车载热点 OTA。STM32 首次安装引导程序及后续升级见 [OTA 使用指南](cloud/OTA_GUIDE.md)。
 
 ```mermaid
 flowchart LR
@@ -57,17 +58,18 @@ flowchart LR
 python firmware/board_profiles/generate.py --check
 python firmware/remote_control/tools/test_core.py
 node firmware/remote_control/tests/test_web.mjs
-python firmware/remote_control/tools/build_stm32.py --profile pcb_v2
-python firmware/remote_control/tools/build_integrated.py --profile pcb_v2
+python firmware/remote_control/tools/build_stm32_iap.py
+python firmware/remote_control/tools/build_integrated.py --profile pcb_v2 --camera-topology stm32-hub
 ```
 
 STM32使用本地Keil ARM Compiler 5和ST HAL/CMSIS；USB整合版使用ESP-IDF5.4.2、Arduino3.2.1组件和固定的UVC源码。工具链路径可通过脚本参数指定，第三方SDK需要按[来源记录](firmware/sensor_test/SOURCES.md)准备。首次构建会生成网页头文件、公共代码副本和本地OTA配置。构建不自动烧录。
 
-编译后STM32文件位于`firmware/remote_control/stm32/build/pcb_v2/`，ESP32文件位于`firmware/remote_control/esp32/build/integrated/pcb_v2/`，烧录地址见联合测试说明。预编译固件含设备本地OTA配置，保留在本地交付包，本次不上传公开仓库。
+STM32 OTA 包位于 `firmware/remote_control/stm32/build/pcb_v2_iap/`，ESP32 应用镜像位于 `firmware/remote_control/esp32/build/integrated/pcb_v2/`。预编译固件留在本地交付包，以便保留设备专用配置。
 
 ## 目录
 
 ```text
+cloud/                    云端后端、部署配置示例及 OTA 指南
 firmware/                 两端程序、网页、公共协议、测试与构建脚本
 hardware/pcb/             当前V4.2原生工程、生产文件、BOM与预览
 hardware/mechanical/      当前机械交付的整理副本
