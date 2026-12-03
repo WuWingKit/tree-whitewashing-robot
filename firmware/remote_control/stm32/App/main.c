@@ -6,6 +6,12 @@
 #include "rc_control.h"
 #include "tof.h"
 #include <stdbool.h>
+#ifdef TREE_STM32_SLOT
+#include "stm32_ota.h"
+static bool iap_confirmed;
+static uint16_t iap_generation;
+static uint32_t iap_started;
+#endif
 #ifdef TREE_F407_UVC
 #include "camera_f407.h"
 #endif
@@ -27,36 +33,42 @@ static const uint8_t motor_sides[]=MOTOR_LOGICAL_SIDES;
 
 #if ROBOT_HAS_UPPER_ACTUATORS
 static uint8_t applied_test;
-static uint16_t applied_test_seq;
-static bool limits_verified;
-static uint16_t limits_released, limits_observed, limits_sample;
-static uint32_t limits_sample_at;
-static uint32_t servo_at, slide_at;
-static uint16_t servo_position=1500, slide_hz;
-static uint8_t servo_index=15;
-static bool servo_uart_active;
+static uint32_t servo_at,slide_at;
+static uint16_t servo_position=1500,slide_hz;
+static volatile uint8_t servo_index;
+static volatile bool servo_uart_active;
+static volatile uint16_t servo_tx_count, servo_last_sent;
 static char servo_packet[15]="#255P1500T0100!";
 
-bool upper_servo_uart_busy(void) { return servo_uart_active; }
+bool upper_servo_uart_busy(void) {
+    return servo_uart_active || control.test_mode==RC_TEST_SERVO ||
+           control.test_mode==RC_TEST_SERVO_ONCE;
+}
 
-static void servo_service(void) {
-    if(!servo_uart_active) return;
-    if(servo_index<sizeof servo_packet) {
-        if(USART1->SR&USART_SR_TXE) USART1->DR=(uint8_t)servo_packet[servo_index++];
-    } else if(USART1->SR&USART_SR_TC) {
+void USART1_IRQHandler(void) {
+    const uint32_t status=USART1->SR;
+    const uint32_t interrupts=USART1->CR1;
+    if((interrupts&USART_CR1_TXEIE) && (status&USART_SR_TXE)) {
+        USART1->DR=(uint8_t)servo_packet[servo_index++];
+        if(servo_index==sizeof servo_packet)
+            USART1->CR1=(interrupts&~USART_CR1_TXEIE)|USART_CR1_TCIE;
+    } else if((interrupts&USART_CR1_TCIE) && (status&USART_SR_TC)) {
+        USART1->CR1=interrupts&~USART_CR1_TCIE;
         GPIOB->BSRR=GPIO_PIN_6;
         GPIOB->MODER=(GPIOB->MODER&~(3u<<12))|(1u<<12);
 #ifdef TREE_F407_UVC
         GPIOA->MODER=(GPIOA->MODER&~(3u<<18))|(2u<<18);
 #endif
+        servo_last_sent=servo_position;
+        ++servo_tx_count;
         servo_uart_active=false;
     }
 }
 
-static void servo_jog(uint32_t now) {
-    if(servo_uart_active || !(USART1->SR&USART_SR_TC) || now-servo_at<100u) return;
+static bool servo_jog(uint32_t now) {
+    if(servo_uart_active || !(USART1->SR&USART_SR_TC) || now-servo_at<100u) return false;
     int next=(int)servo_position+((int16_t)control.test_value>0?20:-20);
-    if(next<600 || next>2400) return;
+    if(next<600 || next>2400) return true;
     servo_position=(uint16_t)next;
     for(unsigned i=9;i>5;--i) {servo_packet[i-1]=(char)('0'+next%10);next/=10;}
 #ifdef TREE_F407_UVC
@@ -65,18 +77,12 @@ static void servo_jog(uint32_t now) {
     GPIOA->MODER=(GPIOA->MODER&~(3u<<18))|(1u<<18);
 #endif
     GPIOB->MODER=(GPIOB->MODER&~(3u<<12))|(2u<<12);
+    /* TXE keeps the 15-byte frame contiguous even while USB/SPI is active.
+     * Only TC switches the route back, after the final stop bit. */
     servo_index=0;servo_uart_active=true;servo_at=now;
-}
-
-static void slide_rate(uint16_t hz) {
-    const uint32_t ticks=(1000000u+hz-1u)/hz;
-    TIM8->ARR=ticks-1u;
-    TIM8->CCR1=ticks/2u;
-}
-
-static uint16_t limits_raw(void) {
-    return (HAL_GPIO_ReadPin(ROBOT_LIMIT_LOW_PORT,ROBOT_LIMIT_LOW_PIN)==GPIO_PIN_SET?RC_TEST_LIMIT_LOW:0u) |
-           (HAL_GPIO_ReadPin(ROBOT_LIMIT_HIGH_PORT,ROBOT_LIMIT_HIGH_PIN)==GPIO_PIN_SET?RC_TEST_LIMIT_HIGH:0u);
+    __DMB();
+    USART1->CR1|=USART_CR1_TXEIE;
+    return true;
 }
 
 /* Keep the outputs low when idle. PG6/ENA remains at its existing idle level:
@@ -96,51 +102,43 @@ static void test_init(void) {
     USART1->CR1=USART_CR1_UE|USART_CR1_TE;
     GPIOB->AFR[0]=(GPIOB->AFR[0]&~(15u<<24))|(7u<<24);
     GPIOB->BSRR=GPIO_PIN_6;
+    HAL_NVIC_SetPriority(USART1_IRQn,2,0);HAL_NVIC_EnableIRQ(USART1_IRQn);
     g.Mode=GPIO_MODE_AF_PP;g.Pull=GPIO_PULLDOWN;g.Speed=GPIO_SPEED_FREQ_LOW;
     g.Pin=ROBOT_STEP_PULSE_PIN;g.Alternate=GPIO_AF3_TIM8;HAL_GPIO_Init(ROBOT_STEP_PULSE_PORT,&g);
 }
 
+static void slide_rate(uint16_t hz) {
+    uint32_t ticks=(1000000u+hz-1u)/hz;
+    TIM8->ARR=ticks-1u;TIM8->CCR1=ticks/2u;
+}
+
 static void test_outputs(uint32_t now) {
-    uint16_t raw=limits_raw();
-    servo_service();
-    if(!control.armed) limits_verified=false;
-    if(control.test_mode==RC_TEST_LIMITS && applied_test==RC_TEST_LIMITS && applied_test_seq==control.test_seq) {
-        if(raw!=limits_sample) {limits_sample=raw;limits_sample_at=now;}
-        if((uint32_t)(now-limits_sample_at)>=30u) {
-            limits_observed|=raw^limits_released;
-            if(limits_observed==(RC_TEST_LIMIT_LOW|RC_TEST_LIMIT_HIGH) && raw==limits_released) {
-                limits_verified=true;control.test_mode=RC_TEST_IDLE;
-            }
-        }
-    }
-    if(control.test_mode==RC_TEST_SLIDE_A || control.test_mode==RC_TEST_SLIDE_B) {
-        if(raw!=limits_released) limits_verified=false;
-        if(!limits_verified || raw!=limits_released || (applied_test!=RC_TEST_IDLE && applied_test_seq==control.test_seq &&
-                             !(TIM8->CR1&TIM_CR1_CEN))) control.test_mode=RC_TEST_IDLE;
-    }
+    if((applied_test==RC_TEST_SLIDE_A || applied_test==RC_TEST_SLIDE_B) &&
+       !(TIM8->CR1&TIM_CR1_CEN)) control.test_mode=RC_TEST_IDLE;
+    if(control.test_mode==RC_TEST_SERVO) (void)servo_jog(now);
+    if(control.test_mode==RC_TEST_SERVO_ONCE && servo_jog(now)) control.test_mode=RC_TEST_IDLE;
     if(applied_test!=RC_TEST_IDLE && applied_test!=control.test_mode)
         test_stop_outputs();
-    if(control.test_mode==RC_TEST_SERVO) servo_jog(now);
-    if(applied_test==RC_TEST_SLIDE_A || applied_test==RC_TEST_SLIDE_B) {
-        if(now-slide_at>=10u && slide_hz<control.test_value) {
-            uint32_t next=(uint32_t)slide_hz+100u;
-            slide_hz=(uint16_t)(next<control.test_value?next:control.test_value);
-            slide_rate(slide_hz);slide_at=now;
-        }
+    if((applied_test==RC_TEST_SLIDE_HOLD_A || applied_test==RC_TEST_SLIDE_HOLD_B) &&
+       now-slide_at>=10u && slide_hz<control.test_value) {
+        uint32_t next=(uint32_t)slide_hz+100u;
+        slide_hz=(uint16_t)(next<control.test_value?next:control.test_value);
+        slide_rate(slide_hz);slide_at=now;
     }
     if(!control.test_mode || applied_test!=RC_TEST_IDLE) return;
-    if(control.test_mode==RC_TEST_LIMITS) {
-        limits_verified=false;limits_released=limits_sample=raw;limits_observed=0;limits_sample_at=now;
-    } else if(control.test_mode!=RC_TEST_SERVO) {
+    const bool holding=control.test_mode==RC_TEST_SLIDE_HOLD_A || control.test_mode==RC_TEST_SLIDE_HOLD_B;
+    if(holding || control.test_mode==RC_TEST_SLIDE_A || control.test_mode==RC_TEST_SLIDE_B) {
         HAL_GPIO_WritePin(ROBOT_STEP_DIRECTION_PORT,ROBOT_STEP_DIRECTION_PIN,
-            control.test_mode==RC_TEST_SLIDE_A?GPIO_PIN_SET:GPIO_PIN_RESET);
-        slide_hz=control.test_value<200u?control.test_value:200u;slide_at=now;
-        TIM8->CR1=TIM_CR1_ARPE;TIM8->RCR=0;
+            control.test_mode==RC_TEST_SLIDE_A || control.test_mode==RC_TEST_SLIDE_HOLD_A?GPIO_PIN_SET:GPIO_PIN_RESET);
+        TIM8->CR1=TIM_CR1_ARPE;
+        TIM8->RCR=holding?0:control.test_value-1u;
+        slide_hz=holding && control.test_value<200u?control.test_value:200u;
+        slide_at=now;slide_rate(slide_hz);
         TIM8->CCMR1=TIM_OCMODE_PWM2|TIM_CCMR1_OC1PE;
-        slide_rate(slide_hz);TIM8->EGR=TIM_EGR_UG;
-        TIM8->CR1=TIM_CR1_ARPE|TIM_CR1_CEN;
+        TIM8->EGR=TIM_EGR_UG;
+        TIM8->CR1=TIM_CR1_ARPE|TIM_CR1_CEN|(holding?0:TIM_CR1_OPM);
     }
-    applied_test=control.test_mode;applied_test_seq=control.test_seq;
+    applied_test=control.test_mode;
 }
 #endif
 
@@ -299,6 +297,35 @@ void MemManage_Handler(void) {fatal();}
 void BusFault_Handler(void) {fatal();}
 void UsageFault_Handler(void) {fatal();}
 
+#ifdef TREE_STM32_SLOT
+static bool handle_iap(const rc_frame_t *frame) {
+    if(frame->type==STM32_IAP_ENTER) {
+        if(iap_confirmed && frame->left==STM32_OTA_ENTER_KEY && frame->right==STM32_OTA_VERSION &&
+           !control.armed && !control.estop && !control.output[0] && !control.output[1] &&
+           !control.upper_output && !control.test_mode && !servo_uart_active && !applied_test) {
+            volatile uint32_t *handoff=(volatile uint32_t *)STM32_OTA_REQUEST_ADDRESS;
+            handoff[0]=STM32_OTA_TRY_KEY;
+            handoff[1]=~STM32_OTA_TRY_KEY;
+            __DSB();
+            NVIC_SystemReset();
+        }
+        return true;
+    }
+    if(frame->type==STM32_IAP_CONFIRM) {
+        if(!iap_confirmed && frame->seq==iap_generation && frame->left==STM32_OTA_ENTER_KEY &&
+           frame->right==STM32_OTA_VERSION && HAL_FLASH_Unlock()==HAL_OK) {
+            uint32_t address=TREE_STM32_SLOT+STM32_APP_MAX+20;
+            HAL_StatusTypeDef status=HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD,address,0);
+            FLASH_FlushCaches();
+            iap_confirmed=status==HAL_OK && *(const volatile uint32_t *)address==0;
+            HAL_FLASH_Lock();
+        }
+        return true;
+    }
+    return !iap_confirmed && frame->type!=RC_STOP;
+}
+#endif
+
 void robot_control_poll(void) {
         static uint32_t last_status;
         uint8_t raw[RC_FRAME_SIZE];rc_frame_t frame;
@@ -313,10 +340,9 @@ void robot_control_poll(void) {
             if(rc_feed(&parser,byte,&frame)) {
 #if !ROBOT_HAS_UPPER_ACTUATORS
                 if(frame.type==RC_UPPER || frame.type==RC_ACTUATOR) continue;
-#else
-                if(frame.type==RC_STOP || frame.type==RC_ARM) limits_verified=false;
-                if(frame.type==RC_ACTUATOR && (frame.left==RC_TEST_SLIDE_A || frame.left==RC_TEST_SLIDE_B) &&
-                   (!limits_verified || limits_released!=0 || limits_raw()!=0)) continue;
+#endif
+#ifdef TREE_STM32_SLOT
+                if(handle_iap(&frame)) continue;
 #endif
                 rc_control_command(&control,&frame,now);
             }
@@ -334,6 +360,15 @@ void robot_control_poll(void) {
                 rc_control_stop(&control,now);outputs();
             }
 #if ROBOT_HAS_UPPER_ACTUATORS
+#ifdef TREE_STM32_SLOT
+            frame.type=STM32_IAP_STATUS;frame.seq=iap_generation;
+            frame.left=TREE_STM32_SLOT==STM32_SLOT_A?1:2;
+            frame.right=(STM32_OTA_VERSION<<8)|(iap_confirmed?1:0);
+            rc_encode(raw,&frame);(void)uart_send_frame(raw);
+#endif
+            frame.type=RC_STATUS_DRIVE_LIMIT;frame.seq=control.last_seq;
+            frame.left=RC_MAX_DUTY;frame.right=0;
+            rc_encode(raw,&frame);(void)uart_send_frame(raw);
             frame.type=RC_STATUS_UPPER;frame.seq=control.upper_seq;
             frame.left=control.upper_output;frame.right=RC_UPPER_STATUS_TAG;
             rc_encode(raw,&frame);
@@ -342,11 +377,8 @@ void robot_control_poll(void) {
                 test_outputs(now);
             }
             frame.type=RC_STATUS_ACTUATOR;frame.seq=control.test_seq;
-            { uint16_t raw=limits_raw();
-              frame.left=applied_test;frame.right=RC_TEST_TAG|RC_TEST_SERVO_READY|(raw<<4);
-              if(limits_verified && limits_released==0) frame.right|=RC_TEST_SLIDE_READY;
-              if(limits_verified || applied_test==RC_TEST_LIMITS) frame.right|=raw^limits_released;
-            }
+            frame.left=applied_test;
+            frame.right=RC_TEST_TAG|RC_TEST_SERVO_READY|RC_TEST_SLIDE_READY|RC_TEST_SLIDE_HOLD_READY;
             rc_encode(raw,&frame);(void)uart_send_frame(raw);
             frame.type=RC_STATUS_UPPER_GPIO;frame.seq=control.upper_seq;
             frame.left=((ROBOT_IRF1_PORT->ODR&ROBOT_IRF1_PIN)?RC_UPPER_MIXER:0u) |
@@ -372,11 +404,37 @@ void robot_control_poll(void) {
             rc_encode(raw,&frame);(void)uart_send_frame(raw);
           }
         }
+#ifdef TREE_STM32_SLOT
+        if(!iap_confirmed && now-iap_started>=12000u) NVIC_SystemReset();
+#endif
+#if ROBOT_HAS_UPPER_ACTUATORS
+        static uint32_t last_servo_report;
+        if(now-last_servo_report>=250u) {
+            const uint16_t completed=servo_tx_count;
+            const uint16_t position=servo_last_sent;
+            if(completed==servo_tx_count) {
+                frame.type=RC_STATUS_SERVO_TX;frame.seq=completed;frame.left=position;frame.right=0;
+                rc_encode(raw,&frame);
+                if(uart_send_frame(raw)) last_servo_report=now;
+            }
+        }
+#endif
         HAL_IWDG_Refresh(&watchdog);
 }
 
 int main(void) {
-    HAL_Init();clock_init();gpio_init();pwm_init();uart_init();
+#ifdef TREE_STM32_SLOT
+    SCB->VTOR=TREE_STM32_SLOT;
+    __DSB();__ISB();
+    const stm32_ota_footer_t *meta=(const stm32_ota_footer_t *)(TREE_STM32_SLOT+STM32_APP_MAX);
+    iap_confirmed=meta->confirmed==0;
+    iap_generation=(uint16_t)meta->generation;
+#endif
+    HAL_Init();
+#ifdef TREE_STM32_SLOT
+    iap_started=HAL_GetTick();
+#endif
+    clock_init();gpio_init();pwm_init();uart_init();
 #if ROBOT_HAS_UPPER_ACTUATORS
     test_init();
 #endif

@@ -1,0 +1,544 @@
+"""Single-vehicle dashboard and short-lived command relay, behind HTTPS."""
+
+import os
+import hashlib
+import secrets
+import socket
+import struct
+import time
+import zlib
+from collections import deque
+from itertools import count
+from pathlib import Path
+from threading import Lock
+
+from flask import Flask, abort, jsonify, make_response, request, send_from_directory, session
+from werkzeug.security import check_password_hash
+
+LEASE_SECONDS = 0.25
+IDLE_LEASE_SECONDS = 0.9
+DEVICE_FRESH = 2.5
+VIDEO_FRESH = 1.5
+LEGACY_DRIVE_MAX_DUTY = 200
+DRIVE_MAX_DUTY = 600
+PREVIOUS_DRIVE_MAX_DUTY = 350
+MAX_JPEG = 60 * 1024
+MAX_OTA = 0x140000
+OTA_MARKER = b'TREE_ROBOT_S3_RC_OTA_V1'
+CLOUD_OTA_MARKER = b'TREE_V42_ESP32_CLOUD_OTA_V1'
+STM32_OTA_MAGIC = b'TRSTM42\0'
+STM32_HEADER = struct.Struct('<8s4I')
+STM32_SLOT_IMAGE_MAX = 0x20000 - 32
+ACTUATOR_PROTOCOL = 'zp10s-finite-v1'
+ASSETS = {'styles.css', 'preview.js', 'operator.js', 'live.js', 'robot-v16.png', 'robot-side.png'}
+
+
+def valid_stm32_package(image):
+    if len(image) < STM32_HEADER.size:
+        return False
+    magic, size_a, crc_a, size_b, crc_b = STM32_HEADER.unpack_from(image)
+    if magic != STM32_OTA_MAGIC or size_a + size_b + STM32_HEADER.size != len(image):
+        return False
+    offset = STM32_HEADER.size
+    for base, size, crc in ((0x08020000, size_a, crc_a), (0x08040000, size_b, crc_b)):
+        if not 1024 <= size <= STM32_SLOT_IMAGE_MAX or size % 4:
+            return False
+        stack, reset = struct.unpack_from('<2I', image, offset)
+        if not (0x20000000 < stack <= 0x20020000 and stack % 8 == 0 and reset & 1
+                and base <= reset < base + size and zlib.crc32(image[offset:offset + size]) == crc):
+            return False
+        offset += size
+    return True
+
+
+def create_app(settings=None):
+    settings = os.environ if settings is None else settings
+    app = Flask(__name__)
+    app.config.update(
+        SECRET_KEY=settings['ROBOT_SESSION_KEY'], MAX_CONTENT_LENGTH=MAX_JPEG,
+        SESSION_COOKIE_NAME='__Host-robot', SESSION_COOKIE_SECURE=True,
+        SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
+        PERMANENT_SESSION_LIFETIME=1800, SESSION_REFRESH_EACH_REQUEST=False,
+    )
+    expected_origin = settings['ROBOT_ORIGIN']
+    device_token = settings['ROBOT_DEVICE_TOKEN']
+    if len(device_token) < 24 or len(app.secret_key) < 32:
+        raise ValueError('Use randomly generated device and session credentials')
+    operator = settings['ROBOT_OPERATOR']
+    password_hash = settings['ROBOT_PASSWORD_HASH']
+    web = Path(settings.get('ROBOT_WEB_DIR', Path(__file__).resolve().parents[1] / 'reports/云端联调设计'))
+    guard = Lock()
+    frames, attempts, sessions = {}, {}, {}
+    frame_ids = count(1)
+    events = deque(maxlen=60)
+    telemetry, telemetry_at, lease, last_poll, camera, camera_at = {}, float('-inf'), None, float('-inf'), 1, float('-inf')
+    ota = None
+
+    def record(text, kind='info'):
+        events.appendleft([time.strftime('%H:%M:%S'), text, kind])
+
+    def browser(require=True):
+        sid = session.get('sid')
+        with guard:
+            current = sessions.get(sid, 0) > time.monotonic()
+        if require and not current:
+            abort(401)
+        return sid if current else None
+
+    def ota_operator():
+        conn = request.environ.get('gunicorn.socket')
+        if isinstance(conn, socket.socket) and conn.family == socket.AF_UNIX:
+            try:
+                _, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                if uid == 0:
+                    return
+            except (AttributeError, OSError):
+                pass
+        browser()
+
+    def device():
+        supplied = request.headers.get('Authorization', '')
+        if not secrets.compare_digest(supplied.encode(), f'Bearer {device_token}'.encode()):
+            abort(401)
+
+    def expire(now):
+        nonlocal lease
+        if lease and (now >= lease['until'] or not control_ready(now) or
+                      telemetry.get('boot_id') != lease['boot_id'] or
+                      (now - telemetry_at <= DEVICE_FRESH and telemetry.get('rejected_grant') == lease['grant'])):
+            lease = None
+            record('操控已锁定', 'warn')
+
+    def job_status(now):
+        if not lease or not lease['jog_id']:
+            return None
+        result = telemetry.get('jog')
+        phase = 'timeout' if now > lease['job_until'] + 0.7 else 'pending'
+        if (isinstance(result, dict) and result.get('id')==lease['jog_id'] and
+                result.get('grant')==lease['grant'] and result.get('phase') in ('confirmed','rejected')):
+            phase=result['phase']
+        return dict(id=lease['jog_id'], phase=phase)
+
+    def control_ready(now):
+        return control_blocker(now) is None
+
+    def control_blocker(now):
+        if ota and now < ota['until']:
+            return 'ota_active'
+        if now - last_poll > DEVICE_FRESH:
+            return 'command_offline'
+        if now - telemetry_at > DEVICE_FRESH:
+            return 'telemetry_offline'
+        if telemetry.get('estop') is True:
+            return 'estop'
+        if telemetry.get('stm32_online') is not True or telemetry.get('estop') is not False:
+            return 'stm32_offline'
+        if telemetry.get('lan_control') is True:
+            return 'lan_control'
+        if telemetry.get('local_enable') is not True:
+            return 'local_authorization'
+        if camera not in frames or now - frames[camera][0] > VIDEO_FRESH:
+            return 'camera_stale'
+        return None
+
+    def control_details(now):
+        return dict(
+            control_blocker=control_blocker(now),
+            command_age_ms=int((now - last_poll) * 1000) if last_poll != float('-inf') else None,
+            telemetry_age_ms=int((now - telemetry_at) * 1000) if telemetry_at != float('-inf') else None,
+            local_enable=telemetry.get('local_enable'), stm32_online=telemetry.get('stm32_online'),
+            boot_id=telemetry.get('boot_id'), lan_control=telemetry.get('lan_control') is True,
+            camera=camera,
+            frame_age_ms=int((now - frames[camera][0]) * 1000) if camera in frames else None,
+        )
+
+    def drive_max_duty(now):
+        if now - telemetry_at <= DEVICE_FRESH:
+            cap = telemetry.get('drive_max_duty')
+            if type(cap) is int and cap in (PREVIOUS_DRIVE_MAX_DUTY, DRIVE_MAX_DUTY):
+                return cap
+        return LEGACY_DRIVE_MAX_DUTY
+
+    def ota_state(now):
+        enabled = (now - telemetry_at <= DEVICE_FRESH and telemetry.get('cloud_ota') is True
+                   and telemetry.get('stm32_online') is True and telemetry.get('local_enable') is True
+                   and telemetry.get('armed') is False and telemetry.get('estop') is False
+                   and telemetry.get('lan_control') is not True
+                   and now - last_poll <= DEVICE_FRESH and not lease)
+        phase = 'idle' if ota is None else 'expired' if now >= ota['until'] and ota['phase'] in ('queued', 'writing', 'rebooting') else ota['phase']
+        can_upload = enabled and not (ota and now < ota['until'])
+        stm32 = telemetry.get('stm32_ota') is True and now - telemetry_at <= DEVICE_FRESH
+        return dict(phase=phase, can_upload=can_upload, stm32_can_upload=can_upload and stm32,
+                    target=ota['target'] if ota else None, stm32_slot=telemetry.get('stm32_slot') if stm32 else None,
+                    stm32_generation=telemetry.get('stm32_generation') if stm32 else None,
+                    error=ota.get('error') if ota else None, firmware=telemetry.get('firmware'))
+
+    def obj():
+        value = request.get_json(silent=True)
+        if not isinstance(value, dict):
+            abort(400)
+        return value
+
+    @app.before_request
+    def check_origin():
+        if request.method == 'POST' and not request.path.startswith('/api/v1/device/'):
+            if request.headers.get('Origin') != expected_origin:
+                abort(403)
+
+    @app.after_request
+    def response_headers(response):
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['X-Frame-Options'] = 'DENY'
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' blob:; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        return response
+
+    @app.errorhandler(400)
+    @app.errorhandler(401)
+    @app.errorhandler(403)
+    @app.errorhandler(409)
+    @app.errorhandler(413)
+    @app.errorhandler(422)
+    @app.errorhandler(429)
+    def api_error(error):
+        return jsonify(error=error.description), error.code
+
+    @app.get('/')
+    def page():
+        html = (web / 'index.html').read_text(encoding='utf-8')
+        return html.replace('<html lang="zh-CN">', '<html lang="zh-CN" data-live="true">', 1)
+
+    @app.get('/<asset>')
+    def asset(asset):
+        if asset not in ASSETS:
+            abort(404)
+        return send_from_directory(web, asset)
+
+    @app.post('/api/v1/login')
+    def login():
+        now = time.monotonic()
+        address = request.headers.get('X-Real-IP', request.remote_addr)
+        with guard:
+            if len(attempts) >= 1024:
+                for key, entries in list(attempts.items()):
+                    if now - entries[-1] > 60:
+                        del attempts[key]
+                if address not in attempts and len(attempts) >= 1024:
+                    abort(429, '尝试过于频繁，请稍后再试')
+            previous = attempts.setdefault(address, deque())
+            while previous and now - previous[0] > 60:
+                previous.popleft()
+            if len(previous) >= 6:
+                abort(429, '尝试过于频繁，请稍后再试')
+            previous.append(now)
+        body = obj()
+        name, password = body.get('username'), body.get('password')
+        if not isinstance(name, str) or not isinstance(password, str) or len(password) > 128:
+            abort(400)
+        valid_password = check_password_hash(password_hash, password)
+        if name != operator or not valid_password:
+            abort(401, '账号或密码不正确')
+        old_sid = browser(False)
+        session.clear()
+        session.permanent = True
+        sid = secrets.token_urlsafe(24)
+        session['sid'] = sid
+        with guard:
+            sessions.pop(old_sid, None)
+            for key, deadline in list(sessions.items()):
+                if deadline <= now:
+                    sessions.pop(key)
+            sessions[sid] = now + 1800
+        return jsonify(operator=operator)
+
+    @app.post('/api/v1/logout')
+    def logout():
+        nonlocal lease
+        sid = browser(False)
+        with guard:
+            sessions.pop(sid, None)
+            if lease and lease['sid'] == sid:
+                lease = None
+                record('操作员退出，操控已锁定')
+        session.clear()
+        return '', 204
+
+    @app.get('/api/v1/state')
+    def state():
+        sid = browser()
+        now = time.monotonic()
+        with guard:
+            expire(now)
+            return jsonify(
+                operator=operator,
+                telemetry=telemetry if now - telemetry_at <= DEVICE_FRESH else {},
+                device_online=now - telemetry_at <= DEVICE_FRESH,
+                control_ready=control_ready(now), lease_owned=bool(lease and lease['sid'] == sid),
+                lease_busy=bool(lease and lease['sid'] != sid), **control_details(now),
+                vehicle_confirmed=bool(lease and lease['sid'] == sid and telemetry.get('control_grant') == lease['grant']
+                                       and telemetry.get('armed') is True),
+                drive_max_duty=drive_max_duty(now),
+                jog=job_status(now) if lease and lease['sid'] == sid else None,
+                ota=ota_state(now),
+                events=list(events),
+            )
+
+    @app.post('/api/v1/camera')
+    def select_camera():
+        nonlocal camera, camera_at, lease
+        sid = browser()
+        value = obj().get('port')
+        if type(value) is not int or value not in (1, 2):
+            abort(400)
+        now = time.monotonic()
+        with guard:
+            expire(now)
+            if lease and lease['sid'] != sid:
+                abort(409, '其他操作员正在操控')
+            if camera != value:
+                lease = None
+                camera = value
+                frames.pop(value, None)
+                record(f'切换到相机端口 {value}')
+            camera_at = now
+        return '', 204
+
+    @app.get('/api/v1/frame/<int:port>')
+    def frame(port):
+        browser()
+        with guard:
+            now = time.monotonic()
+            item = frames.get(port)
+            if port != camera or not item or now - item[0] > VIDEO_FRESH:
+                return '', 204
+            frame_id = str(item[2])
+            if request.args.get('after') == frame_id:
+                return '', 204
+            response = make_response(item[1])
+            response.headers['X-Robot-Frame-Id'] = frame_id
+            response.headers['X-Robot-Frame-Age-Ms'] = str(int((now - item[0]) * 1000))
+        response.mimetype = 'image/jpeg'
+        return response
+
+    @app.post('/api/v1/operator/arm')
+    def arm():
+        nonlocal lease
+        sid = browser()
+        now = time.monotonic()
+        with guard:
+            expire(now)
+            if lease or not control_ready(now):
+                abort(409, '请确认车辆在线、实时画面可用，且没有其他操控会话')
+            grant = secrets.randbelow(2**31 - 2) + 1
+            lease = dict(sid=sid, grant=grant, boot_id=telemetry.get('boot_id'), seq=0, until=now + IDLE_LEASE_SECONDS,
+                         command={}, jog_id=0, job={}, job_until=0)
+            record('操控租约已签发')
+        return jsonify(grant=grant)
+
+    @app.post('/api/v1/operator/command')
+    def command():
+        sid = browser()
+        data = obj()
+        now = time.monotonic()
+        def integer(name, lower, upper):
+            value = data.get(name)
+            if type(value) is not int or not lower <= value <= upper:
+                abort(400)
+            return value
+        seq = integer('seq', 1, 2**31 - 1)
+        drive = dict(left=integer('left', -DRIVE_MAX_DUTY, DRIVE_MAX_DUTY),
+                     right=integer('right', -DRIVE_MAX_DUTY, DRIVE_MAX_DUTY),
+                     mixer=integer('mixer', 0, 1), pump=integer('pump', 0, 1))
+        job = data.get('job')
+        hold = data.get('hold')
+        cancel_job = data.get('cancel_job', False)
+        if type(cancel_job) is not bool or (cancel_job and (hold is not None or job is not None or any(drive.values()))):
+            abort(400, '暂停时只能发送停止指令')
+        if hold is not None and (not isinstance(hold, dict) or job is not None or any(drive.values()) or
+                type(hold.get('mode')) is not int or type(hold.get('value')) is not int or not (
+                    (hold['mode']==3 and hold['value'] in (-1,1)) or
+                    (hold['mode'] in (5,6) and 16 <= hold['value'] <= 3600))):
+            abort(400, '舵机或滑台长按参数超出范围')
+        if job is not None:
+            if not isinstance(job, dict) or any(drive.values()):
+                abort(400)
+            mode, value = job.get('mode'), job.get('value')
+            if type(mode) is not int or type(value) is not int or not (
+                (mode in (1, 2) and 1 <= value <= 40) or
+                (mode == 4 and value in (-1, 1))
+            ):
+                abort(400)
+        with guard:
+            expire(now)
+            if not lease or lease['sid'] != sid or lease['grant'] != data.get('grant') or seq <= lease['seq']:
+                abort(409, '操控已锁定，请重新启用')
+            if max(abs(drive['left']), abs(drive['right']))>drive_max_duty(now):
+                abort(400, '超过车辆当前的 PWM 上限')
+            if hold is not None:
+                capability = telemetry.get('actuator_test')
+                required = 'servo_hold' if hold['mode']==3 else 'slide_hold'
+                if not isinstance(capability, dict) or capability.get(required) is not True:
+                    abort(422, '执行机构长按需要配套的固件')
+                if job_status(now) and job_status(now)['phase']=='pending':
+                    abort(422, '请等待上一次点动确认')
+                drive.update(hold_mode=hold['mode'], hold_value=hold['value'])
+            if job is not None:
+                test = telemetry.get('actuator_test')
+                capability = 'servo' if mode == 4 else 'slide'
+                if (not isinstance(test, dict) or test.get('protocol') != ACTUATOR_PROTOCOL or
+                        test.get(capability) is not True or test.get('pending') or test.get('mode') != 0):
+                    abort(422, '执行机构未就绪，请确认两块主控均已更新，并等待上一次点动结束')
+                if job_status(now) and job_status(now)['phase']=='pending':
+                    abort(422, '请等待上一次点动结束')
+            if cancel_job:
+                lease.update(job={}, jog_id=0, job_until=0)
+            will_send_job = job is not None or (now < lease['job_until'] and job_status(now)['phase']=='pending')
+            interval = LEASE_SECONDS if any(drive.values()) or will_send_job else IDLE_LEASE_SECONDS
+            lease.update(command=drive, until=now + interval, seq=seq)
+            if job is not None:
+                lease.update(job=dict(mode=mode, value=value), jog_id=seq, job_until=now + 0.80)
+            elif any(drive.values()):
+                lease.update(job={}, jog_id=0, job_until=0)
+        return (jsonify(jog_id=seq),202) if job is not None else ('',204)
+
+    @app.post('/api/v1/operator/stop')
+    def stop():
+        nonlocal lease
+        sid = browser()
+        with guard:
+            if lease and lease['sid'] == sid:
+                lease = None
+                record('操作员已停止并锁定')
+        return '', 204
+
+    @app.post('/api/v1/device/telemetry')
+    def report():
+        nonlocal telemetry, telemetry_at
+        device()
+        sample = obj()
+        now = time.monotonic()
+        if type(sample.get('stm32_online')) is not bool or type(sample.get('local_enable')) is not bool:
+            abort(400)
+        if 'boot_id' in sample and (type(sample['boot_id']) is not int or not 1 <= sample['boot_id'] <= 2**31-1):
+            abort(400)
+        with guard:
+            if now - telemetry_at > DEVICE_FRESH:
+                record('设备上线')
+            telemetry, telemetry_at = sample, now
+            expire(now)
+        return '', 204
+
+    @app.get('/api/v1/device/command')
+    def poll():
+        nonlocal last_poll
+        device()
+        now = time.monotonic()
+        with guard:
+            last_poll = now
+            expire(now)
+            selected = camera if lease or now - camera_at < 5 else 0
+            if not lease:
+                job = ota and now < ota['until'] and ota['phase']=='queued'
+                if job:
+                    return jsonify(grant=0, camera=0, ota=dict(id=ota['id'], size=len(ota['image']), sha256=ota['sha256'], target=ota['target']))
+                return jsonify(grant=0, camera=0 if ota and now < ota['until'] else selected)
+            remaining = max(0, int((lease['until'] - now) * 1000))
+            job = dict(jog_id=lease['jog_id'], **lease['job']) if (
+                now < lease['job_until'] and job_status(now)['phase']=='pending') else {}
+            if job or any(lease['command'].values()):
+                remaining=min(remaining,250)
+            return jsonify(grant=lease['grant'], boot_id=lease['boot_id'], ttl_ms=remaining, camera=selected, seq=lease['seq'],
+                           **lease['command'], **job)
+
+    @app.get('/api/v1/device/diagnostics')
+    def diagnostics():
+        device()
+        with guard:
+            now = time.monotonic()
+            return jsonify(**control_details(now), ota=ota_state(now), drive_max_duty=drive_max_duty(now))
+
+    @app.get('/api/v1/operator/ota')
+    def get_ota():
+        ota_operator()
+        with guard:
+            expire(time.monotonic())
+            return jsonify(ota_state(time.monotonic()))
+
+    @app.post('/api/v1/operator/ota')
+    def upload_ota():
+        nonlocal ota
+        ota_operator()
+        if request.mimetype != 'application/octet-stream':
+            abort(400, '请选择 ESP32 应用 BIN 或 STM32 OTA 包')
+        request.max_content_length = MAX_OTA
+        image = request.get_data(cache=False)
+        if image.startswith(STM32_OTA_MAGIC):
+            if not valid_stm32_package(image):
+                abort(400, 'STM32 固件包的地址、大小或 CRC 校验失败')
+            target = 'stm32'
+        elif (4096 <= len(image) <= MAX_OTA and image[0]==0xe9 and 1 <= image[1] <= 16
+              and image[12:14]==b'\x09\x00' and image[32:36]==b'\x32\x54\xcd\xab'
+              and OTA_MARKER in image and CLOUD_OTA_MARKER in image):
+            target = 'esp32'
+        else:
+            abort(400, '请选择 V4.2 ESP32 应用 BIN 或 STM32 OTA 包')
+        now = time.monotonic()
+        with guard:
+            expire(now)
+            state = ota_state(now)
+            if not state['can_upload']:
+                abort(409, '请先停止操控，确认车辆在线且已开放云端升级')
+            if target == 'stm32' and not state['stm32_can_upload']:
+                abort(409, 'STM32 的 OTA 引导程序没有就绪')
+            ota = dict(id=secrets.token_hex(16), image=image, sha256=hashlib.sha256(image).hexdigest(),
+                       phase='queued', target=target, until=now+180)
+            record(f'{target.upper()} 云端 OTA 已提交')
+        return '', 202
+
+    @app.get('/api/v1/device/ota/<job_id>')
+    def download_ota(job_id):
+        device()
+        with guard:
+            if not ota or job_id!=ota['id'] or time.monotonic()>=ota['until'] or ota['phase'] not in ('queued','writing'):
+                abort(404)
+            ota['phase']='writing'
+            return make_response(ota['image'], 200, {'Content-Type':'application/octet-stream'})
+
+    @app.post('/api/v1/device/ota/<job_id>')
+    def report_ota(job_id):
+        device()
+        data=obj()
+        phase=data.get('phase')
+        error=data.get('error')
+        with guard:
+            if not ota or job_id!=ota['id']:
+                abort(404)
+            allowed={'queued':('failed',), 'writing':('rebooting','failed'),
+                     'rebooting':('confirmed','failed')}
+            if phase not in allowed.get(ota['phase'],()):
+                if phase==ota['phase']:
+                    return '', 204
+                abort(409, '升级状态已变化')
+            ota['phase']=phase
+            if phase=='rebooting':
+                ota['until']=time.monotonic()+120
+            if phase in ('confirmed','failed'):
+                ota['until']=time.monotonic()
+                ota['image']=b''
+                ota['error']=error[:100] if phase=='failed' and isinstance(error,str) else None
+                record('ESP32 OTA 已确认' if phase=='confirmed' else 'ESP32 OTA 失败',
+                       'info' if phase=='confirmed' else 'warn')
+        return '', 204
+
+    @app.post('/api/v1/device/frame/<int:port>')
+    def put_frame(port):
+        device()
+        jpeg = request.get_data(cache=False)
+        if port not in (1, 2) or not (4 <= len(jpeg) <= MAX_JPEG and jpeg.startswith(b'\xff\xd8') and jpeg.endswith(b'\xff\xd9')):
+            abort(400)
+        with guard:
+            if camera == port:
+                frames[port] = (time.monotonic(), jpeg, next(frame_ids))
+        return '', 204
+
+    return app

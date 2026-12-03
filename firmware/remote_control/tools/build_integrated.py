@@ -73,6 +73,7 @@ def main():
     shutil.copytree(sketch / 'src', args.work / 'main/src', dirs_exist_ok=True)
     for name in ['camera_link.c', 'camera_link.h']:
         shutil.copy2(ROOT / 'common' / name, args.work / 'main/src' / name)
+    shutil.copy2(ROOT / 'common/stm32_ota.h', args.work / 'main/stm32_ota.h')
     sensor = ROOT.parent / 'sensor_test/esp32/main'
     for name in ['cameras.c', 'cameras.h', 'usb_camera_config.h']:
         shutil.copy2(sensor / name, args.work / 'main' / name)

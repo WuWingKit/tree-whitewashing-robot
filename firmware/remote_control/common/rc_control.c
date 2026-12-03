@@ -36,15 +36,16 @@ int rc_control_command(rc_control_t *c,const rc_frame_t *f,uint32_t now) {
         if(c->test_seen && (int16_t)(f->seq-c->test_seq)<=0) return 0;
         if(f->left==RC_TEST_IDLE) {
             if(f->right) return 0;
-        } else if(f->left==RC_TEST_SERVO) {
+        } else if(f->left==RC_TEST_SERVO || f->left==RC_TEST_SERVO_ONCE) {
             if(f->right!=-1 && f->right!=1) return 0;
         } else if(f->left==RC_TEST_SLIDE_A || f->left==RC_TEST_SLIDE_B) {
-            if(f->right<RC_TEST_MIN_PPS || f->right>RC_TEST_MAX_PPS) return 0;
-        } else if(f->left==RC_TEST_LIMITS) {
-            if(f->right) return 0;
+            if(f->right<1 || f->right>RC_TEST_SLIDE_MAX_STEPS) return 0;
+        } else if(f->left==RC_TEST_SLIDE_HOLD_A || f->left==RC_TEST_SLIDE_HOLD_B) {
+            if(f->right<RC_TEST_SLIDE_MIN_HZ || f->right>RC_TEST_SLIDE_MAX_HZ) return 0;
         } else return 0;
         if(c->test_mode && f->left!=RC_TEST_IDLE &&
-           (f->left==RC_TEST_LIMITS || f->left!=c->test_mode || f->right!=(int16_t)c->test_value)) return 0;
+           ((f->left!=RC_TEST_SERVO && f->left!=RC_TEST_SLIDE_HOLD_A && f->left!=RC_TEST_SLIDE_HOLD_B) ||
+            c->test_mode!=f->left || f->right!=(int16_t)c->test_value)) return 0;
         c->test_mode=(uint8_t)f->left;c->test_value=(uint16_t)f->right;
         c->test_seen=1;c->test_seq=f->seq;c->test_started=now;
         return 1;
@@ -73,8 +74,7 @@ void rc_control_tick(rc_control_t *c,uint32_t now) {
        (c->upper_seen && (uint32_t)(now-c->last_upper)>=RC_TIMEOUT_MS)) {
         rc_control_stop(c,now);return;
     }
-    if((c->test_mode && c->test_mode!=RC_TEST_LIMITS && (uint32_t)(now-c->test_started)>=RC_TEST_HOLD_MS) ||
-       (c->test_mode==RC_TEST_LIMITS && (uint32_t)(now-c->test_started)>=RC_TEST_LIMIT_CHECK_MS))
+    if(c->test_mode && (uint32_t)(now-c->test_started)>=RC_TEST_HOLD_MS)
         c->test_mode=RC_TEST_IDLE;
     if((uint32_t)(now-c->last_tick)<10u) return;
     c->last_tick=now; /* No catch-up burst after a delayed main loop. */

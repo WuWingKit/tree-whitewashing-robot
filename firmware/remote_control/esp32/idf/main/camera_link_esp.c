@@ -241,3 +241,16 @@ esp_err_t camera_spi_jpeg(httpd_req_t *req, unsigned slot)
     free(copy);
     return e;
 }
+
+size_t camera_spi_copy(unsigned slot, uint8_t *bytes, size_t capacity, uint32_t *sequence)
+{
+    if (slot>=2 || !bytes || !sequence) return 0;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    size_t len=enabled && selected_slot==slot && now_ms()-frame_ms<=SPI_FRESH_MS && frame_len<=capacity ? frame_len : 0;
+    if (len) {
+        memcpy(bytes, completed, len);
+        *sequence=frames[slot];
+    }
+    xSemaphoreGive(lock);
+    return len;
+}

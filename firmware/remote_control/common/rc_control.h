@@ -1,7 +1,6 @@
 #ifndef RC_CONTROL_H
 #define RC_CONTROL_H
 #include "rc_protocol.h"
-#define RC_MAX_DUTY 350 /* permille: test cap 35%, not a current limit */
 #define RC_TIMEOUT_MS 300u
 #define RC_REVERSE_DEAD_MS 100u
 typedef struct {

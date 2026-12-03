@@ -9,8 +9,12 @@ static uint32_t cameraDiagAt=0;
 static bool cameraDiagSeen=false;
 #endif
 #ifdef TREE_SENSOR_USB
+#pragma push_macro("HTTP_ANY")
+#undef HTTP_ANY
 #include "cameras.h"
 #include <esp_http_server.h>
+#pragma pop_macro("HTTP_ANY")
+#include <lwip/sockets.h>
 extern const unsigned char sensor_page_start[] asm("_binary_index_html_start");
 extern const unsigned char sensor_page_end[] asm("_binary_index_html_end");
 static bool sensorsStarted=false;
@@ -110,16 +114,21 @@ static void sensorRoutes() {
 }
 #ifdef TREE_CAMERA_STM32_HUB
 static void cameraSerialDiagnostic() {
-  static char line[8];
+  static char line[600];
   static unsigned length=0;
-  for(unsigned budget=12;budget && Serial.available();--budget) {
+  static bool overflow=false;
+  for(unsigned budget=96;budget && Serial.available();--budget) {
     const int ch=Serial.read();
     if(ch=='\r') continue;
     if(ch!='\n') {
-      if(length<sizeof line) line[length++]=(char)ch;
+      if(length+1<sizeof line) line[length++]=(char)ch;
+      else overflow=true;
       continue;
     }
-    if(!otaLocked && length==7 && !memcmp(line,"cam ",4) && line[5]==' ' &&
+    line[length]='\0';
+    if(overflow) Serial.println("Serial command too long");
+    else if(cloud::console(line)) {}
+    else if(!otaLocked && length==7 && !memcmp(line,"cam ",4) && line[5]==' ' &&
        line[4]>='1' && line[4]<='2' && line[6]>='0' && line[6]<='2') {
       const esp_err_t result=cameras_select(line[4]-'1',line[6]-'0');
       Serial.printf("CAMERA start %c/%c %s\n",line[4],line[6],esp_err_to_name(result));
@@ -127,7 +136,7 @@ static void cameraSerialDiagnostic() {
       const esp_err_t result=cameras_stop();
       Serial.printf("CAMERA stop %s\n",esp_err_to_name(result));
     }
-    length=0;
+    length=0;overflow=false;
   }
 }
 #endif
@@ -139,6 +148,11 @@ static void sensorsStart() {
  httpd_handle_t h=nullptr;ESP_ERROR_CHECK(httpd_start(&h,&c));
  httpd_uri_t image={};image.uri="/camera.jpg";image.method=HTTP_GET;
  image.handler=[](httpd_req_t *r)->esp_err_t {
+  sockaddr_in addr={};socklen_t size=sizeof addr;
+  if(getsockname(httpd_req_to_sockfd(r),reinterpret_cast<sockaddr*>(&addr),&size)!=0 ||
+     addr.sin_family!=AF_INET || ntohl(addr.sin_addr.s_addr)!=0xc0a80401u) {
+    httpd_resp_set_status(r,"403 Forbidden");return httpd_resp_sendstr(r,"camera on local AP only");
+  }
   char query[64],id[8];
   if(httpd_req_get_url_query_str(r,query,sizeof(query))!=ESP_OK || httpd_query_key_value(query,"id",id,sizeof(id))!=ESP_OK ||
      (strcmp(id,"0") && strcmp(id,"1"))) return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"invalid camera id");

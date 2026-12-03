@@ -13,7 +13,7 @@
 #include "ota_ui.h"
 
 #define DUAL_CAMERA_VERSION "0.6.1-spi-diagnostics"
-#define STM32_HUB_VERSION "0.6.4-hub-color-corrected"
+#define STM32_HUB_VERSION "0.7.12-v42-servo-cam2"
 #if defined(TREE_CAMERA_STM32_HUB)
 static const char *FW_VERSION=STM32_HUB_VERSION;
 #elif defined(TREE_CAMERA_SPI)
@@ -24,6 +24,7 @@ static const char *FW_VERSION="0.4.1-usb-pinmap";
 static const char *FW_VERSION="0.4.0-upper-tof";
 #endif
 static bool otaLocked=false,otaReady=false,otaWriting=false,otaSucceeded=false;
+static bool otaFromCloud=false;
 static bool otaStandalone=false,otaAcceptedUpload=false,otaHeaderChecked=false;
 static bool otaPayloadComplete=false,otaFileSeen=false;
 static uint32_t otaPreparedAt=0,otaLastActivity=0,otaRestartAt=0;
@@ -48,6 +49,7 @@ static void otaCancel() {
 }
 static void otaPrepare() {
   if(!otaAuthenticate()) {otaChallenge();return;}
+  if(otaFromCloud) {reply(409,"{\"error\":\"cloud OTA in progress\"}");return;}
   if(otaWriting || otaSucceeded) {reply(409,"{\"error\":\"update already active\"}");return;}
   long size;
   String sha=server.arg("sha256");sha.toLowerCase();
@@ -130,6 +132,7 @@ static void otaUploadResult() {
   reply(200,"{\"verified\":true,\"rebooting\":true}");otaRestartAt=millis();
 }
 static void otaService() {
+  if(otaFromCloud) return;
   uint32_t now=millis();
   if(otaSucceeded && otaRestartAt && (uint32_t)(now-otaRestartAt)>800u) {stopAll();ESP.restart();}
   if(!otaLocked || otaSucceeded) return;

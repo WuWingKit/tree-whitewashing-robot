@@ -1,0 +1,19 @@
+[Unit]
+Description=TreeRobot dashboard and vehicle relay
+After=network.target
+
+[Service]
+DynamicUser=yes
+WorkingDirectory=/opt/tree-robot-cloud
+EnvironmentFile=/etc/tree-robot-cloud/robot.env
+RuntimeDirectory=tree-robot-cloud
+RuntimeDirectoryMode=0700
+ExecStart=/opt/tree-robot-cloud/venv/bin/gunicorn --bind 127.0.0.1:39127 --bind unix:/run/tree-robot-cloud/ota.sock --workers 1 --threads 12 robot_server:create_app()
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

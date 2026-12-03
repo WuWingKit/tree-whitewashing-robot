@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>树木涂白机器人 · 云端控制台</title>
+  <link rel="stylesheet" href="styles.css?v=20261201-camera-orientation">
+  <script defer src="live.js?v=20261201-camera-orientation"></script>
+  <script defer src="operator.js?v=20261201-camera-orientation"></script>
+  <script defer src="preview.js?v=20261201-camera-orientation"></script>
+</head>
+<body>
+  <main id="login" class="login-layout">
+    <div class="login-cover">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span> 树木涂白机器人</div>
+      <div class="cover-intro">
+        <h1>树木涂白机器人<br>远程控制台</h1>
+        <p>一边看相机画面，一边测试底盘和上装。</p>
+      </div>
+      <figure><img src="robot-v16.png" width="1600" height="1000" alt="V16 树木涂白机器人整车装配 CAD 渲染"><figcaption>V16 整车装配</figcaption></figure>
+    </div>
+    <div class="login-entry">
+      <form id="login-form" class="login-form" autocomplete="off">
+        <span class="preview-tag">本地原型</span>
+        <h2>登录控制台</h2>
+        <p class="muted" id="login-description">演示账号用于体验看板、操控和相机切换。</p>
+        <label for="username">账号</label>
+        <input id="username" name="username" placeholder="demo" required autocapitalize="none" spellcheck="false" maxlength="60">
+        <label for="password">密码</label>
+        <div class="password-field"><input id="password" name="password" type="password" placeholder="robot-demo" required maxlength="80"><button id="toggle-password" class="text-button" type="button" aria-controls="password" aria-pressed="false">显示</button></div>
+        <p class="form-error" id="login-error" role="alert" hidden></p>
+        <button class="primary" type="submit">登录</button>
+        <button id="demo" class="secondary" type="button">直接体验演示</button>
+        <p class="preview-note">演示数据和登录校验均在当前浏览器内运行。</p>
+      </form>
+    </div>
+  </main>
+
+  <div id="console" class="shell" hidden>
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>树木涂白机器人<small>云端控制台</small></span></div>
+      <nav aria-label="控制台导航">
+        <button type="button" data-page="overview" aria-current="page">运行概览</button>
+        <button type="button" data-page="control">远程操控</button>
+        <button type="button" data-page="camera">摄像头</button>
+        <button type="button" data-page="ota">固件升级</button>
+        <button type="button" data-page="events">事件记录</button>
+      </nav>
+      <div class="sidebar-bottom"><span id="operator-account">演示账号 · 操作员</span><button id="logout" type="button">退出登录</button></div>
+    </aside>
+
+    <main id="dashboard" class="dashboard">
+      <header class="topline"><span>设备 <strong>V4.2 样车</strong></span><span class="preview-tag">模拟数据</span></header>
+      <div class="page-heading">
+        <div><h1 id="page-title" tabindex="-1">运行概览</h1><p id="page-subtitle" class="muted">TreeRobot-01 · ESP32-S3 / STM32F407</p></div>
+        <label class="scenario">演示状态<select id="scenario"><option value="online">在线</option><option value="degraded">部分数据失效</option><option value="offline">设备离线</option></select></label>
+      </div>
+
+      <section id="overview" class="page" aria-labelledby="page-title">
+        <article class="connection panel" aria-live="polite">
+          <div><p class="eyebrow">设备连接</p><div class="connection-state"><span id="connection" class="badge"></span><span id="heartbeat" class="muted"></span></div></div>
+          <dl class="links"><div><dt>ESP32 → 服务器</dt><dd id="cloud-link"></dd></div><div><dt>STM32 → ESP32</dt><dd id="stm-link"></dd></div><div><dt>无线信号</dt><dd id="rssi"></dd></div></dl>
+        </article>
+        <div class="section-heading"><h2>ToF 测距</h2><span class="muted">单位 mm</span></div>
+        <div id="sensors" class="sensor-grid" aria-live="polite">
+          <article class="panel reading"><div><h3>测距 1</h3><span class="badge" data-sensor="0"></span></div><p><strong data-value="0">—</strong><span>mm</span></p><small data-age="0"></small></article>
+          <article class="panel reading"><div><h3>测距 2</h3><span class="badge" data-sensor="1"></span></div><p><strong data-value="1">—</strong><span>mm</span></p><small data-age="1"></small></article>
+          <article class="panel reading"><div><h3>测距 3</h3><span class="badge" data-sensor="2"></span></div><p><strong data-value="2">—</strong><span>mm</span></p><small data-age="2"></small></article>
+        </div>
+        <div class="detail-grid">
+          <article class="panel actuator"><h2>上装状态</h2><p class="muted">STM32 输出回报</p><dl id="actuators" class="rows"></dl></article>
+          <article class="panel events-summary"><h2>最近事件</h2><ol id="latest-events" class="event-list"></ol><button class="text-button" data-page="events" type="button">查看事件记录</button></article>
+        </div>
+      </section>
+
+      <section id="control" class="page" aria-labelledby="page-title" hidden>
+        <div class="operator-layout">
+          <div id="control-vision"></div>
+          <div class="control-panel panel">
+            <div class="control-title"><h2>底盘</h2><span class="badge off" id="arm-state">已锁定</span></div>
+            <div class="control-actions"><button type="button" id="arm-preview" class="primary">启用操控</button><button type="button" id="stop-preview" class="danger">停止并锁定</button></div>
+            <p class="muted" id="drive-note">按住方向键移动，松手停车。</p>
+            <label for="drive-duty" class="duty">PWM 占空比 <output id="duty-value">15%</output></label>
+            <input type="range" id="drive-duty" min="5" max="20" data-max="60" value="15" step="5">
+            <div class="drive-pad" aria-label="方向操控">
+              <button type="button" data-drive="w" class="forward">前进 <kbd>W</kbd></button>
+              <button type="button" data-drive="a">左转 <kbd>A</kbd></button><button type="button" data-drive="s">后退 <kbd>S</kbd></button><button type="button" data-drive="d">右转 <kbd>D</kbd></button>
+            </div>
+            <p class="muted control-feedback" id="motion-feedback" role="status">等待启用</p>
+          </div>
+        </div>
+        <div class="detail-grid operations">
+          <article class="panel control-panel"><h2>水泵与搅拌</h2><div class="control-actions"><button type="button" id="toggle-pump" class="secondary">开启水泵</button><button type="button" id="toggle-mixer" class="secondary">开启搅拌</button></div><p class="muted">关闭单项可继续测试另一项。</p></article>
+          <article class="panel control-panel"><h2>舵机与滑台</h2><div class="control-actions"><button type="button" data-servo="-1" class="secondary">舵机顺时针一步</button><button type="button" data-servo="1" class="secondary">舵机逆时针一步</button><button type="button" data-servo-hold="-1" class="secondary">长按顺时针</button><button type="button" data-servo-hold="1" class="secondary">长按逆时针</button></div><div class="control-actions"><label class="compact-field">驱动器脉冲/圈<input type="number" id="slide-ppr" min="1" max="100000" placeholder="待校准"></label><label class="compact-field">丝杆导程（mm/转）<input type="number" id="slide-lead" min="0.01" max="100" step="0.01" placeholder="待校准"></label></div><div class="control-actions"><button type="button" data-slide="A" class="secondary">长按方向 A</button><button type="button" data-slide="B" class="secondary">长按方向 B</button></div><p class="muted" id="actuator-note">滑台从行程中部开始测试，松手停止。</p></article>
+        </div>
+      </section>
+
+      <section id="camera" class="page" aria-labelledby="page-title" hidden>
+        <div id="camera-vision"></div>
+        <div class="camera-grid">
+          <article class="panel camera-panel"><h2>Hub 端口 1</h2><span class="badge" data-camera="0"></span><dl class="rows"><div><dt>模式</dt><dd>MJPEG</dd></div><div><dt>累计帧</dt><dd data-frames="0"></dd></div></dl></article>
+          <article class="panel camera-panel"><h2>Hub 端口 2</h2><span class="badge" data-camera="1"></span><dl class="rows"><div><dt>模式</dt><dd>MJPEG</dd></div><div><dt>累计帧</dt><dd data-frames="1"></dd></div></dl></article>
+        </div>
+      </section>
+
+      <section id="ota" class="page" aria-labelledby="page-title" hidden>
+        <article class="panel control-panel">
+          <h2>云端 OTA</h2>
+          <dl class="rows"><div><dt>ESP32 版本</dt><dd id="ota-version">正在读取</dd></div><div><dt>STM32</dt><dd id="ota-stm32">正在读取</dd></div></dl>
+          <p>停车并关闭上装后，选择本项目的 ESP32 应用 BIN 或 STM32 OTA 包。目标主控校验后自动重启。</p>
+          <form id="ota-form">
+            <label for="ota-image">固件文件</label>
+            <input type="file" id="ota-image" accept=".bin,application/octet-stream" required>
+            <button class="primary" type="submit" id="ota-submit" disabled>上传并开始升级</button>
+          </form>
+          <p class="muted" role="status" id="ota-progress">等待设备状态</p>
+        </article>
+      </section>
+      <section id="events" class="page" aria-labelledby="page-title" hidden>
+        <article class="panel event-panel"><div class="section-heading"><h2>设备事件</h2><label class="scenario">筛选<select id="filter"><option value="all">全部</option><option value="warn">仅异常</option></select></label></div><ol id="all-events" class="event-list"></ol></article>
+      </section>
+    </main>
+  </div>
+  <svg class="video-correction" width="0" height="0" aria-hidden="true">
+    <defs><filter id="video-correction" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="0 0 1 0 0 0 1 0 0 0 1 0 0 0 0 0 0 0 1 0"/>
+    </filter></defs>
+  </svg>
+  <template id="vision-template">
+    <article class="panel video-panel">
+      <div class="video-toolbar"><h2>相机画面</h2><div role="group" aria-label="切换相机"><button type="button" data-channel="0" aria-pressed="true">前相机</button><button type="button" data-channel="1" aria-pressed="false">作业相机</button><button type="button" class="secondary" id="video-playback" aria-pressed="false">播放画面</button></div></div>
+      <div class="video-screen"><img id="camera-image" alt="演示画面，使用机器人 CAD 图"><div id="video-message" hidden>等待新画面</div><span class="source-label">模拟画面</span></div>
+      <div class="video-details"><p class="muted" id="video-status">Hub 端口 1 · 演示预览</p><button type="button" class="secondary" id="camera-rotation" aria-pressed="false" hidden>旋转 180°</button></div>
+    </article>
+  </template>
+</body>
+</html>

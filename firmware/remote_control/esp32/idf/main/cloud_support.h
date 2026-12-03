@@ -1,0 +1,403 @@
+#pragma once
+#include <atomic>
+#include <time.h>
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "nvs.h"
+#include "cJSON.h"
+extern "C" {
+#include "camera_link_esp.h"
+}
+
+namespace cloud {
+constexpr unsigned uartFresh=350, maxRtt=180, maxJpeg=60u*1024u;
+struct Command {
+    uint32_t grant, deadline, jogId;
+    int left, right, upper, mode, value, camera, holdMode, holdValue;
+    bool stale;
+};
+nvs_handle_t settings=0;
+String baseUrl, auth, wifiName, wifiPassword;
+QueueHandle_t incoming=nullptr;
+SemaphoreHandle_t snapshotLock=nullptr;
+String snapshot;
+String scanSsid;
+bool scanPending=false;
+std::atomic<int> activeCamera{0};
+std::atomic<int> lastPollHttp{0},lastTelemetryHttp{0};
+bool authorized=false, waitingArm=false, workersReady=false;
+uint32_t bootId=0;
+uint32_t armAt=0, rejectedGrant=0, lastJog=0, lastSnapshot=0, cameraAt=0;
+uint16_t cloudArmSeq=0;
+uint8_t actuatorHoldMode=0;
+int actuatorHoldValue=0;
+const char *jogPhase="idle";
+Command applied{};
+
+bool fresh(uint32_t now,uint32_t then,unsigned cap) {return now-then<cap;}
+bool before(uint32_t now,uint32_t until) {return (int32_t)(until-now)>0;}
+bool network() {return WiFi.status()==WL_CONNECTED && time(nullptr)>1700000000;}
+
+void cancelGrant() {
+    if (applied.grant) rejectedGrant=applied.grant;
+    applied={};waitingArm=false;lastJog=0;actuatorHoldMode=0;actuatorHoldValue=0;jogPhase="idle";
+}
+
+bool configValid(const cJSON *cfg) {
+    const auto ssid=cJSON_GetObjectItemCaseSensitive(cfg,"ssid");
+    const auto password=cJSON_GetObjectItemCaseSensitive(cfg,"wifi_password");
+    const auto url=cJSON_GetObjectItemCaseSensitive(cfg,"url");
+    const auto token=cJSON_GetObjectItemCaseSensitive(cfg,"device_token");
+    if (!cJSON_IsString(ssid)||!cJSON_IsString(password)||!cJSON_IsString(url)||!cJSON_IsString(token)) return false;
+    const String candidate=url->valuestring;
+    if (!candidate.startsWith("https://") || candidate.length()<10 || candidate.length()>120 ||
+        candidate.substring(8).indexOf('/')>=0 || candidate.indexOf('@')>=0 || candidate.indexOf('?')>=0 ||
+        candidate.indexOf('#')>=0 || candidate.indexOf(' ')>=0) return false;
+    if (!ssid->valuestring[0] || strlen(ssid->valuestring)>32 || strlen(password->valuestring)>63) return false;
+    const size_t len=strlen(token->valuestring);
+    return len>=24 && len<=160 && len==strspn(token->valuestring,"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-");
+}
+
+void readConfig() {
+    if (nvs_open("robot-cloud",NVS_READWRITE,&settings)!=ESP_OK) return;
+    char saved[600];size_t size=sizeof saved;
+    if (nvs_get_str(settings,"config",saved,&size)!=ESP_OK) return;
+    cJSON *cfg=cJSON_Parse(saved);
+    if (configValid(cfg)) {
+        wifiName=cJSON_GetObjectItemCaseSensitive(cfg,"ssid")->valuestring;
+        wifiPassword=cJSON_GetObjectItemCaseSensitive(cfg,"wifi_password")->valuestring;
+        baseUrl=cJSON_GetObjectItemCaseSensitive(cfg,"url")->valuestring;
+        auth=String("Bearer ")+cJSON_GetObjectItemCaseSensitive(cfg,"device_token")->valuestring;
+    }
+    cJSON_Delete(cfg);
+}
+
+bool console(const char *line) {
+    if (!strncmp(line,"scan wifi ",10)) {
+        const char *ssid=line+10;
+        if (token || applied.grant || otaLocked || scanPending || !*ssid || strlen(ssid)>32) {
+            Serial.println("WIFI_SCAN unavailable");return true;
+        }
+        scanSsid=ssid;
+        WiFi.setAutoReconnect(false);
+        if(WiFi.status()!=WL_CONNECTED) WiFi.disconnect(false,false);
+        scanPending=WiFi.scanNetworks(true,false,false,240,0,scanSsid.c_str())==WIFI_SCAN_RUNNING;
+        if(!scanPending) {
+            WiFi.setAutoReconnect(true);
+            if(baseUrl.length() && WiFi.status()!=WL_CONNECTED) WiFi.reconnect();
+            Serial.println("WIFI_SCAN start_failed");
+        }
+        return true;
+    }
+    if (!strcmp(line,"allow remote")) {
+        if (!workersReady || otaLocked) {
+            Serial.println("Remote unavailable: configure Wi-Fi and HTTPS first");
+        } else {
+            if(!token) stopAll();
+            authorized=true;
+            Serial.println("Remote control allowed for this boot");
+        }
+        return true;
+    }
+    if (!strcmp(line,"stop remote")) {
+        authorized=false;stopAll();
+        Serial.println("Remote control locked");return true;
+    }
+    if (line[0]!='{') return false;
+    cJSON *cfg=cJSON_Parse(line);
+    if (cJSON_IsObject(cfg) && baseUrl.length() && auth.length() &&
+        !cJSON_HasObjectItem(cfg,"url") && !cJSON_HasObjectItem(cfg,"device_token")) {
+        cJSON_AddStringToObject(cfg,"url",baseUrl.c_str());
+        cJSON_AddStringToObject(cfg,"device_token",auth.c_str()+7); // Keep existing Bearer token.
+    }
+    const bool valid=configValid(cfg);
+    char *encoded=valid?cJSON_PrintUnformatted(cfg):nullptr;
+    cJSON_Delete(cfg);
+    if(encoded && settings && !otaLocked) {
+        authorized=false;stopAll();
+        const bool saved=nvs_set_str(settings,"config",encoded)==ESP_OK && nvs_commit(settings)==ESP_OK;
+        cJSON_free(encoded);
+        if(saved) {Serial.println("Cloud configuration saved");ESP.restart();return true;}
+    } else {
+        cJSON_free(encoded);
+    }
+    Serial.println("Cloud configuration rejected");return true;
+}
+
+void captureSnapshot() {
+    String report=String("{\"firmware\":\"")+FW_VERSION+"\""+
+      ",\"boot_id\":"+String(bootId)+
+      ",\"reset_reason\":"+String((int)esp_reset_reason())+
+      ",\"drive_max_duty\":"+String(driveLimit())+
+      ",\"stm32_ota\":"+(stm32IapLive()&&mcuIapConfirmed?"true":"false")+
+      ",\"stm32_slot\":"+String(stm32IapLive()?mcuIapSlot:0)+
+      ",\"stm32_generation\":"+String(stm32IapLive()?mcuIapGeneration:0)+
+      ",\"stm32_online\":"+(mcuLive()?"true":"false")+
+      ",\"local_enable\":"+(authorized&&!otaLocked&&!scanPending?"true":"false")+
+      ",\"lan_control\":"+(token?"true":"false")+
+      ",\"estop\":"+(mcuEstop?"true":"false")+
+      ",\"armed\":"+(applied.grant && mcuArmed && !waitingArm?"true":"false")+
+      ",\"control_grant\":"+String(applied.grant)+",\"rejected_grant\":"+String(rejectedGrant)+
+      ",\"jog\":{\"id\":"+String(lastJog)+",\"grant\":"+String(applied.grant)+",\"phase\":\""+jogPhase+"\"}"+
+      ",\"cloud_ota\":true"+
+      ",\"rssi_dbm\":"+String(WiFi.RSSI())+
+      ",\"upper\":"+upperJSON()+",\"actuator_test\":"+testJSON()+
+      ",\"tof\":"+sensorRangeJSON()+",\"cameras\":";
+    cJSON *list=cameras_json();
+    char *encoded=list?cJSON_PrintUnformatted(list):nullptr;
+    report+=encoded?encoded:"[]";
+    report+="}";
+    cJSON_free(encoded);cJSON_Delete(list);
+    xSemaphoreTake(snapshotLock,portMAX_DELAY);snapshot=report;xSemaphoreGive(snapshotLock);
+}
+
+int field(const cJSON *root,const char *name,int fallback,int lower,int upperLimit) {
+    const cJSON *value=cJSON_GetObjectItemCaseSensitive(root,name);
+    if (!cJSON_IsNumber(value) || value->valuedouble!=value->valueint || value->valueint<lower || value->valueint>upperLimit) return fallback;
+    return value->valueint;
+}
+
+esp_err_t onHttp(esp_http_client_event_t *event) {
+    if (event->event_id==HTTP_EVENT_ON_DATA && event->user_data) {
+        auto *response=static_cast<String*>(event->user_data);
+        if (response->length()+event->data_len<=1024) response->concat((const char*)event->data,event->data_len);
+    }
+    return ESP_OK;
+}
+
+esp_http_client_handle_t client(String *response=nullptr) {
+    esp_http_client_config_t cfg{};
+    cfg.url=baseUrl.c_str();cfg.crt_bundle_attach=esp_crt_bundle_attach;cfg.timeout_ms=900;
+    cfg.event_handler=onHttp;cfg.user_data=response;cfg.disable_auto_redirect=true;
+    auto h=esp_http_client_init(&cfg);
+    if (h) esp_http_client_set_header(h,"Authorization",auth.c_str());
+    return h;
+}
+
+int request(esp_http_client_handle_t h,const char *path,const char *mimetype=nullptr,const char *body=nullptr,size_t length=0) {
+    if (!h) return 0;
+    const String url=baseUrl+path;
+    esp_http_client_set_url(h,url.c_str());
+    esp_http_client_set_method(h,body?HTTP_METHOD_POST:HTTP_METHOD_GET);
+    esp_http_client_set_post_field(h,body,(int)length);
+    if (mimetype) esp_http_client_set_header(h,"Content-Type",mimetype);
+    return esp_http_client_perform(h)==ESP_OK?esp_http_client_get_status_code(h):0;
+}
+
+#include "cloud_ota.h"
+
+void commandTask(void *) {
+    String response;
+    esp_http_client_handle_t h=nullptr;
+    unsigned reconnectDelay=120;
+    for (;;) {
+        if(!network()) {
+            lastPollHttp.store(0);
+            if(h) {esp_http_client_cleanup(h);h=nullptr;}
+            delay(250);
+            continue;
+        }
+        if(!h) h=client(&response);
+        response="";
+        const uint32_t start=millis();
+        const int status=request(h,"/api/v1/device/command");
+        const uint32_t now=millis(), elapsed=now-start;
+        cJSON *root=status==200?cJSON_Parse(response.c_str()):nullptr;
+        lastPollHttp.store(status==200 && !root?0:status);
+        if(!root) {
+            // A timed-out TCP/TLS session can keep failing if the handle is reused.
+            if(h) {esp_http_client_cleanup(h);h=nullptr;}
+            delay(reconnectDelay);
+            reconnectDelay=min(reconnectDelay*2u,500u);
+            continue;
+        }
+        reconnectDelay=120;
+        takeOtaOffer(cJSON_GetObjectItemCaseSensitive(root,"ota"));
+        Command next{};
+        next.camera=field(root,"camera",0,0,2);
+        const uint32_t grant=(uint32_t)field(root,"grant",0,0,INT32_MAX);
+        const bool granted=grant && (uint32_t)field(root,"boot_id",0,1,INT32_MAX)==bootId;
+        next.left=field(root,"left",0,-RC_MAX_DUTY,RC_MAX_DUTY);
+        next.right=field(root,"right",0,-RC_MAX_DUTY,RC_MAX_DUTY);
+        next.upper=field(root,"mixer",0,0,1)|field(root,"pump",0,0,1)*2;
+        next.jogId=field(root,"jog_id",0,0,INT32_MAX);
+        next.mode=field(root,"mode",0,0,RC_TEST_SERVO_ONCE);
+        next.value=field(root,"value",0,-1,RC_TEST_SLIDE_MAX_STEPS);
+        next.holdMode=field(root,"hold_mode",0,RC_TEST_SERVO,RC_TEST_SLIDE_HOLD_B);
+        next.holdValue=field(root,"hold_value",0,-1,RC_TEST_SLIDE_MAX_HZ);
+        const bool moving=next.left || next.right || next.upper || next.jogId || next.holdMode;
+        const unsigned ttl=(unsigned)field(root,"ttl_ms",0,0,moving?250:900);
+        next.stale=granted && (elapsed>(moving?maxRtt:450u) || ttl<=elapsed);
+        if (granted && !next.stale) {
+            next.grant=grant;next.deadline=now+ttl-elapsed;
+        }
+        xQueueOverwrite(incoming,&next);cJSON_Delete(root);
+        delay(granted?40:80);
+    }
+}
+
+void pushTask(void *) {
+    auto h=client();
+    auto *jpeg=(uint8_t*)heap_caps_malloc(maxJpeg,MALLOC_CAP_SPIRAM);
+    uint32_t lastReport=0,lastFrame=0,sentSequence[2]={};
+    for (;;) {
+        if (network()) {
+            uint32_t now=millis();
+            if (!fresh(now,lastReport,700)) {
+                lastReport=now;
+                xSemaphoreTake(snapshotLock,portMAX_DELAY);const String body=snapshot;xSemaphoreGive(snapshotLock);
+                if (body.length()) lastTelemetryHttp.store(request(h,"/api/v1/device/telemetry","application/json",body.c_str(),body.length()));
+            }
+            int port=activeCamera.load();
+            if (jpeg && port && !fresh(now,lastFrame,160)) {
+                uint32_t id=0;
+                size_t len=camera_spi_copy(port-1,jpeg,maxJpeg,&id);
+                if (len && id!=sentSequence[port-1]) {
+                    lastFrame=now;
+                    const char *path=port==1?"/api/v1/device/frame/1":"/api/v1/device/frame/2";
+                    if (request(h,path,"image/jpeg",(const char*)jpeg,len)==204) sentSequence[port-1]=id;
+                }
+            }
+        }
+        delay(30);
+    }
+}
+}
+
+static bool cloudControlActive() {return cloud::applied.grant!=0;}
+static void cloudCancelGrant() {cloud::cancelGrant();}
+
+static void cloudStart() {
+    using namespace cloud;
+    readConfig();
+    readOtaTrial();
+    if (!baseUrl.length()) return;
+    incoming=xQueueCreate(1,sizeof(Command));snapshotLock=xSemaphoreCreateMutex();
+    otaOffers=xQueueCreate(1,sizeof(OtaJob));
+    if (!incoming || !snapshotLock || !otaOffers) {
+        if(incoming) vQueueDelete(incoming);
+        if(snapshotLock) vSemaphoreDelete(snapshotLock);
+        if(otaOffers) vQueueDelete(otaOffers);
+        incoming=nullptr;snapshotLock=nullptr;otaOffers=nullptr;return;
+    }
+    WiFi.mode(WIFI_AP_STA);
+    WiFi.setMinSecurity(wifiPassword.isEmpty()?WIFI_AUTH_OPEN:WIFI_AUTH_WPA2_PSK);
+    WiFi.setAutoReconnect(true);WiFi.setSleep(false);WiFi.begin(wifiName.c_str(),wifiPassword.c_str());
+    configTime(0,0,"ntp.tencent.com","pool.ntp.org");
+    do {bootId=esp_random()&0x7fffffffu;} while(!bootId);
+    const bool commandsStarted=xTaskCreate(commandTask,"cloud_commands",8192,nullptr,3,nullptr)==pdPASS;
+    const bool telemetryStarted=xTaskCreate(pushTask,"cloud_data",8192,nullptr,2,nullptr)==pdPASS;
+    workersReady=commandsStarted && telemetryStarted;
+    authorized=workersReady;
+}
+
+static void cloudTick(uint32_t now) {
+    using namespace cloud;
+    if(scanPending) {
+        const int found=WiFi.scanComplete();
+        if(found!=WIFI_SCAN_RUNNING) {
+            unsigned matches=0;
+            for(int i=0;i<found;++i) if(WiFi.SSID(i)==scanSsid) {
+                ++matches;
+                Serial.printf("WIFI_SCAN match channel=%ld rssi=%ld auth=%u\n",
+                  (long)WiFi.channel(i),(long)WiFi.RSSI(i),(unsigned)WiFi.encryptionType(i));
+            }
+            Serial.printf("WIFI_SCAN done count=%u result=%d\n",matches,found);
+            WiFi.scanDelete();scanPending=false;
+            WiFi.setAutoReconnect(true);
+            if(baseUrl.length() && WiFi.status()!=WL_CONNECTED) WiFi.reconnect();
+        }
+    }
+    if (!incoming) {
+        if(bootTrial) cloudOtaTick(now);
+        return;
+    }
+    Command next{};
+    if (xQueueReceive(incoming,&next,0)==pdTRUE) {
+        cameraAt=now;
+        if (!token && !otaLocked && activeCamera.load()!=next.camera) {
+            activeCamera.store(next.camera);
+            if (next.camera) cameras_select(next.camera-1,1);
+            else cameras_stop();
+        }
+        if (!next.stale && (!authorized || token || otaLocked || scanPending || !mcuLive() || mcuEstop || !next.grant ||
+            !before(now,next.deadline) || next.grant==rejectedGrant)) {
+            if (applied.grant) stopAll();
+            if (next.grant) rejectedGrant=next.grant;
+        } else if(!next.stale) {
+            if (applied.grant!=next.grant) {
+                stopAll();cloudArmSeq=sendFrame(RC_ARM);
+                waitingArm=true;armAt=now;
+            }
+            applied=next;
+        }
+    }
+    if (waitingArm && mcuArmed && (int16_t)(mcuStatusSeq-cloudArmSeq)>=0) waitingArm=false;
+    if (!strcmp(jogPhase,"sent") && !testPending && mcuTestSeq==pendingTestSeq)
+        jogPhase="confirmed";
+    if (applied.grant && (!authorized || token || otaLocked || scanPending || !mcuLive() || mcuEstop ||
+        (testBusy() && !testLive()) || (testPending && !fresh(now,testQueuedAt,400)) ||
+        !driveWithinLimit(applied.left,applied.right) || !before(now,applied.deadline) ||
+        (waitingArm ? !fresh(now,armAt,200) : !mcuArmed))) stopAll();
+    if (activeCamera.load() && (otaLocked || !fresh(now,cameraAt,2500))) {
+        activeCamera.store(0);
+        if (!token) cameras_stop();
+    }
+    if (!fresh(now,lastSnapshot,220)) {lastSnapshot=now;captureSnapshot();}
+    cloudOtaTick(now);
+}
+
+static bool cloudRelay() {
+    using namespace cloud;
+    if (!applied.grant) return false;
+    if (waitingArm) {sendFrame(RC_DRIVE);return true;}
+    const bool busy=testBusy();
+    const bool servoHold=applied.holdMode==RC_TEST_SERVO && (mcuTestFlags&RC_TEST_SERVO_READY) &&
+                         (applied.holdValue==-1 || applied.holdValue==1);
+    const bool slideHold=(applied.holdMode==RC_TEST_SLIDE_HOLD_A || applied.holdMode==RC_TEST_SLIDE_HOLD_B) &&
+                         (mcuTestFlags&RC_TEST_SLIDE_HOLD_READY) &&
+                         applied.holdValue>=RC_TEST_SLIDE_MIN_HZ && applied.holdValue<=RC_TEST_SLIDE_MAX_HZ;
+    const bool hold=(servoHold || slideHold) && !applied.left && !applied.right && !applied.upper;
+    if(actuatorHoldMode && (!hold || actuatorHoldMode!=applied.holdMode ||
+       (servoHold && actuatorHoldValue!=applied.holdValue))) {
+        sendFrame(RC_ACTUATOR,RC_TEST_IDLE,0);
+        actuatorHoldMode=0;actuatorHoldValue=0;testPending=false;
+    }
+    sendFrame(RC_DRIVE,busy||hold?0:applied.left,busy||hold?0:applied.right);
+    sendFrame(RC_UPPER,busy||hold?0:applied.upper);
+    if(hold && !testPending && testLive() && upperLive() && !mcuLeft && !mcuRight && !mcuUpperMask &&
+       (!mcuTestMode || mcuTestMode==applied.holdMode)) {
+        const uint16_t seq=sendFrame(RC_ACTUATOR,applied.holdMode,applied.holdValue);
+        if(!actuatorHoldMode) {
+            pendingTestSeq=seq;testPending=true;testQueuedAt=millis();++actuatorForwards;
+        }
+        actuatorHoldMode=(uint8_t)applied.holdMode;actuatorHoldValue=applied.holdValue;
+    }
+    const bool slide=(applied.mode==RC_TEST_SLIDE_A || applied.mode==RC_TEST_SLIDE_B);
+    const bool servo=applied.mode==RC_TEST_SERVO_ONCE;
+    const bool valid=(slide && applied.value>=1 && applied.value<=RC_TEST_SLIDE_MAX_STEPS &&
+                      (mcuTestFlags&RC_TEST_SLIDE_READY)) ||
+                     (servo && (applied.value==-1 || applied.value==1) &&
+                      (mcuTestFlags&RC_TEST_SERVO_READY));
+    if (applied.jogId && applied.jogId!=lastJog) {
+        lastJog=applied.jogId;
+        if (valid && !busy && testLive() && upperLive() && !mcuLeft && !mcuRight && !mcuUpperMask &&
+            !applied.left && !applied.right && !applied.upper) {
+            pendingTestSeq=sendFrame(RC_ACTUATOR,applied.mode,applied.value);
+            testPending=true;testQueuedAt=millis();++actuatorForwards;jogPhase="sent";
+        } else jogPhase="rejected";
+    }
+    return true;
+}
+
+static void cloudDiagnostic() {
+    if (!cloud::baseUrl.length()) return;
+    const bool connected=WiFi.status()==WL_CONNECTED;
+    Serial.printf("CLOUD wifi=%u ip=%s ntp=%u http=%d remote=%u\n",
+      (unsigned)connected,connected?WiFi.localIP().toString().c_str():"-",
+      (unsigned)(time(nullptr)>1700000000),connected?cloud::lastPollHttp.load():0,
+      (unsigned)cloud::authorized);
+}
+
+static bool cloudOtaTrial() {return cloud::bootTrial;}

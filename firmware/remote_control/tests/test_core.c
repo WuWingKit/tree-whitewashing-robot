@@ -63,9 +63,10 @@ static void control_tests(void) {
     assert(c.output[0]==100 && c.output[1]==100);
     rc_control_tick(&c,300);assert(!c.armed && !c.output[0]);
     assert(!rc_control_command(&c,&f,310));
-    arm(&c,400);f.left=351;assert(!rc_control_command(&c,&f,410));
+    arm(&c,400);f.left=RC_MAX_DUTY+1;assert(!rc_control_command(&c,&f,410));
     assert(c.last_drive==400);rc_control_tick(&c,700);assert(!c.armed);
-    arm(&c,800);f=frame(RC_DRIVE,200,200);assert(rc_control_command(&c,&f,800));
+    arm(&c,800);f=frame(RC_DRIVE,-600,600);assert(rc_control_command(&c,&f,800));
+    assert(c.target[0]==-600 && c.target[1]==600);
     assert(!rc_control_command(&c,&f,1100));assert(!c.armed); /* timeout before tick */
     arm(&c,1200);f=frame(RC_DRIVE,200,-200);rc_control_command(&c,&f,1200);
     rc_control_tick(&c,1210);assert(c.output[0]>0 && c.output[1]<0);
@@ -188,16 +189,25 @@ static void actuator_tests(void) {
     rc_control_tick(&c,339);assert(c.test_mode==RC_TEST_SERVO);
     rc_control_tick(&c,340);assert(c.test_mode==RC_TEST_IDLE && c.armed);
     assert(!rc_control_command(&c,&test,341));
-    test.seq++;test.left=RC_TEST_SLIDE_A;test.right=RC_TEST_MAX_PPS+1;
+    test.seq++;test.left=RC_TEST_SLIDE_A;test.right=RC_TEST_SLIDE_MAX_STEPS+1;
     assert(!rc_control_command(&c,&test,342));
-    test.right=200;assert(rc_control_command(&c,&test,343));
+    test.right=RC_TEST_SLIDE_MAX_STEPS;assert(rc_control_command(&c,&test,343));
+    test.seq++;assert(!rc_control_command(&c,&test,344) && c.test_started==343);
     test.seq++;test.left=RC_TEST_IDLE;test.right=0;
     assert(rc_control_command(&c,&test,344) && c.test_mode==RC_TEST_IDLE);
     rc_control_estop(&c,1,345);assert(c.test_mode==RC_TEST_IDLE && !c.armed);
     rc_control_estop(&c,0,620);arm(&c,620);
-    test.left=RC_TEST_LIMITS;test.right=0;
+    test.left=RC_TEST_SERVO_ONCE;test.right=1;
     assert(rc_control_command(&c,&test,621));
     rc_control_tick(&c,920);assert(c.test_mode==RC_TEST_IDLE && !c.armed);
-    puts("PASS actuator: rate bounds, replay, hold renewal, release, interlocks and lease loss");
+    arm(&c,1000);
+    test.left=RC_TEST_SLIDE_HOLD_B;test.right=3601;test.seq++;
+    assert(!rc_control_command(&c,&test,1010));
+    test.right=3600;assert(rc_control_command(&c,&test,1010));
+    assert(rc_control_command(&c,&zero,1100));
+    test.seq++;assert(rc_control_command(&c,&test,1100));
+    rc_control_tick(&c,1339);assert(c.test_mode==RC_TEST_SLIDE_HOLD_B);
+    rc_control_tick(&c,1340);assert(c.test_mode==RC_TEST_IDLE && c.armed);
+    puts("PASS actuator: finite bursts, replay, hold renewal, release, interlocks and lease loss");
 }
 int main(void) {motor_mapping_tests();gpio_telemetry_tests();protocol_tests();control_tests();reverse_tests();sensor_frame_tests();upper_tests();actuator_tests();puts("All core tests passed.");return 0;}

@@ -1,6 +1,6 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>树木涂白机器人 · 传感器测试</title>
-<style>body{font:16px system-ui;max-width:1000px;margin:28px auto;padding:0 18px;background:#f2f6f5;color:#173a34}section{background:white;padding:18px;margin:16px 0;border-radius:12px}button,select{padding:9px;margin:5px}img{max-width:100%;min-height:80px}pre{white-space:pre-wrap}small{color:#52665f}</style>
+<style>body{font:16px system-ui;max-width:1000px;margin:28px auto;padding:0 18px;background:#f2f6f5;color:#173a34}section{background:white;padding:18px;margin:16px 0;border-radius:12px}button,select{padding:9px;margin:5px}img{max-width:100%;min-height:80px}pre{white-space:pre-wrap}small{color:#52665f}.camera-rotated{transform:rotate(180deg)}</style>
 <h1>摄像头与测距模块测试</h1><p>本页用于摄像头和 ToF 联调。</p>
 <section><h2>测距 · 毫米</h2><div id="tof" style="white-space:pre-line">等待 STM32…</div><small>无效或超时显示“—”，不会用零值代替。测试从距目标 30–100 mm 开始。</small></section>
 <section><h2>相机画面</h2><p id="cameraMode"></p><div id="cam"></div><button onclick="stop()">停止采集</button><p id="message"></p><div id="view0" hidden><img id="preview0" alt="相机 1" hidden><p id="imageState0"></p><div id="balance0"></div></div><div id="view1" hidden><img id="preview1" alt="相机 2" hidden><p id="imageState1"></p><div id="balance1"></div></div></section>
@@ -95,6 +95,7 @@ dual=d.camera_mode==='usb_and_stm32_spi';
 const stmHub=d.camera_mode==='stm32_usb_hub';
 if(hubMode!==stmHub){
  hubMode=stmHub;
+ $('preview1').classList.toggle('camera-rotated',stmHub);
  whiteBalance.forEach((gains,id)=>applyBalance(id,gains));
 }
 $('cameraMode').textContent=stmHub?'两台相机通过 STM32 USB2 Hub 接入。每次预览一路，选好清晰度后点击采集。':dual?'两路相机分接 ESP32 和 STM32。':'同一 USB 主机，每次采集一路。';

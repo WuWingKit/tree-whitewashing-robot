@@ -9,6 +9,7 @@ static bool testLive() {
   return ROBOT_HAS_UPPER_ACTUATORS && mcuLive() && seenTest && (uint32_t)(millis()-lastTestMCU)<MCU_LEASE_MS;
 }
 static bool testBusy() {return testPending || mcuTestMode!=RC_TEST_IDLE;}
+static bool testMotionActive() {return testBusy();}
 static bool upperMaintenanceReady() {
 #if ROBOT_HAS_UPPER_ACTUATORS
   return upperLive() && !mcuUpperMask && (int32_t)(lastUpperMCU-otaPreparedAt)>=0 &&
@@ -53,63 +54,82 @@ static bool readUpperRequest(uint8_t &mask) {
 }
 static String testJSON() {
   bool live=testLive();
+  const bool servoReport=live && seenServoReport && (uint32_t)(millis()-lastServoReport)<600u;
   return String("{\"available\":")+(live?"true":"false")+
+    ",\"protocol\":"+(live?"\"" RC_ACTUATOR_PROTOCOL "\"":"null")+
     ",\"pending\":"+(testPending?"true":"false")+
     ",\"mode\":"+(live?String(mcuTestMode):String("null"))+
     ",\"servo\":"+((live && (mcuTestFlags&RC_TEST_SERVO_READY))?"true":"false")+
-    ",\"slide\":"+((live && (mcuTestFlags&RC_TEST_SLIDE_READY))?"true":"false")+
-    ",\"limit_low\":"+(live?String((mcuTestFlags&RC_TEST_LIMIT_LOW)?"true":"false"):String("null"))+
-    ",\"limit_high\":"+(live?String((mcuTestFlags&RC_TEST_LIMIT_HIGH)?"true":"false"):String("null"))+
-    ",\"low_pin_high\":"+(live?String((mcuTestFlags&RC_TEST_RAW_LOW_HIGH)?"true":"false"):String("null"))+
-    ",\"high_pin_high\":"+(live?String((mcuTestFlags&RC_TEST_RAW_HIGH_HIGH)?"true":"false"):String("null"))+"}";
+    ",\"servo_tx_count\":"+(servoReport?String(mcuServoTxCount):String("null"))+
+    ",\"servo_target\":"+(servoReport && mcuServoTarget?String(mcuServoTarget):String("null"))+
+    ",\"servo_hold\":"+((live && (mcuTestFlags&RC_TEST_SERVO_READY))?"true":"false")+
+    ",\"slide_hold\":"+((live && (mcuTestFlags&RC_TEST_SLIDE_HOLD_READY))?"true":"false")+
+    ",\"slide\":"+((live && (mcuTestFlags&RC_TEST_SLIDE_READY))?"true":"false")+"}";
 }
 
 static void handleActuatorTest() {
+  ++actuatorRequests;
   if(otaLocked) {reply(423,"{\"error\":\"firmware maintenance lock\"}");return;}
   long t,s,mode,value=0,confirmed;
   if(!numberArg("token",1,2147483647L,t) || !numberArg("seq",1,2147483647L,s) ||
-     !numberArg("mode",RC_TEST_IDLE,RC_TEST_LIMITS,mode)) {
+     !numberArg("mode",RC_TEST_IDLE,RC_TEST_SLIDE_HOLD_B,mode) || mode==RC_TEST_SERVO_ONCE) {
     reply(400,"{\"error\":\"invalid test request\"}");return;
   }
   bool servo=mode==RC_TEST_SERVO;
-  bool limits=mode==RC_TEST_LIMITS;
   bool slide=mode==RC_TEST_SLIDE_A || mode==RC_TEST_SLIDE_B;
+  bool hold=mode==RC_TEST_SLIDE_HOLD_A || mode==RC_TEST_SLIDE_HOLD_B;
   if(servo && (!numberArg("value",-1,1,value) || !value || !numberArg("servo_confirmed",1,1,confirmed))) {
     reply(400,"{\"error\":\"confirm unloaded serial servo and select a direction\"}");return;
   }
   if(slide) {
-    long pulses,lead,speed;
-    if(!numberArg("pulses_per_turn",200,6400,pulses) ||
-       !(pulses==200 || pulses==400 || pulses==800 || pulses==1600 || pulses==3200 || pulses==6400) ||
-       !numberArg("lead_um",10,100000,lead) || !numberArg("speed_um_s",100,10000,speed)) {
-      reply(400,"{\"error\":\"invalid slide calibration or speed; maximum 10 mm/s\"}");return;
+    if(!numberArg("value",1,RC_TEST_SLIDE_MAX_STEPS,value)) {
+      reply(400,"{\"error\":\"滑台单次点动须为 1 至 40 个脉冲\"}");return;
     }
-    value=pulses*speed/lead;
-    if(value>RC_TEST_MAX_PPS) value=RC_TEST_MAX_PPS;
-    if(value<RC_TEST_MIN_PPS) {reply(400,"{\"error\":\"requested pulse frequency is below 16 Hz\"}");return;}
   }
+  if(hold && !numberArg("value",RC_TEST_SLIDE_MIN_HZ,RC_TEST_SLIDE_MAX_HZ,value)) {
+    reply(400,"{\"error\":\"滑台频率须在 16 至 3600 Hz 范围内\"}");return;
+  }
+  const uint32_t now=millis();
   if(!token || (uint32_t)t!=token || (uint32_t)s<=lastWebSeq ||
-     (uint32_t)(millis()-lastPC)>=PC_LEASE_MS || !testLive() || !upperLive() || !mcuArmed || mcuEstop || awaitingArm) {
-    reply(409,"{\"error\":\"arm and connect compatible STM32 firmware first\"}");return;
+     webLeaseExpired(now,false) || !mcuArmed || !mcuLive() || mcuEstop || awaitingArm) {
+    reply(409,"{\"error\":\"遥控会话已结束或 STM32 未启用\"}");return;
+  }
+  const bool chassisActive=leftDuty || rightDuty || mcuLeft || mcuRight || upperMask || mcuUpperMask;
+  const char *actuatorError=nullptr;
+  if(chassisActive) actuatorError="请先停车并关闭水泵、搅拌器。";
+  else if(!testLive() || !upperLive()) actuatorError="执行机构状态回报中断。";
+  else if((servo || slide || hold) && webLeaseExpired(now,true)) actuatorError="点动指令已过期，请松手后再按。";
+  else if(mode!=RC_TEST_IDLE && mcuTestMode && mcuTestMode!=mode)
+    actuatorError="另一项执行机构测试尚未结束。";
+  else if(servo && !(mcuTestFlags&RC_TEST_SERVO_READY)) actuatorError="STM32 未报告串口舵机点动功能。";
+  else if(slide && !(mcuTestFlags&RC_TEST_SLIDE_READY))
+    actuatorError="STM32 未报告滑台有限脉冲点动功能。";
+  else if(hold && !(mcuTestFlags&RC_TEST_SLIDE_HOLD_READY))
+    actuatorError="STM32 未报告滑台长按功能。";
+
+  if(actuatorError) {
+    if(!chassisActive) {
+      lastPC=now;lastWebSeq=(uint32_t)s;
+      if(testPending || mcuTestMode!=RC_TEST_IDLE) {
+        testPending=false;sendFrame(RC_ACTUATOR,RC_TEST_IDLE,0);
+      }
+      sendFrame(RC_DRIVE);sendUpper();
+    }
+    replyControlAck(200,actuatorError);return;
   }
   if(mode==RC_TEST_IDLE) {
-    lastPC=millis();lastWebSeq=(uint32_t)s;testPending=false;
-    sendFrame(RC_ACTUATOR,RC_TEST_IDLE,0);reply(202,"{\"accepted\":true}");return;
+    lastPC=now;lastWebSeq=(uint32_t)s;testPending=false;
+    sendFrame(RC_ACTUATOR,RC_TEST_IDLE,0);replyControlAck(202);return;
   }
-  if((testBusy() && (limits || (mcuTestMode && mcuTestMode!=mode))) ||
-      leftDuty || rightDuty || mcuLeft || mcuRight || upperMask || mcuUpperMask) {
-    reply(409,"{\"error\":\"stop chassis and switch both loads off before jogging\"}");return;
-  }
-  if((servo && !(mcuTestFlags&RC_TEST_SERVO_READY)) ||
-     (slide && (!(mcuTestFlags&RC_TEST_SLIDE_READY) || (mcuTestFlags&(RC_TEST_LIMIT_LOW|RC_TEST_LIMIT_HIGH))))) {
-    reply(409,"{\"error\":\"test unavailable or slide limit active\"}");return;
-  }
-  lastPC=millis();lastWebSeq=(uint32_t)s;
+  lastPC=now;lastWebSeq=(uint32_t)s;
   sendFrame(RC_DRIVE);sendUpper();
-  if(testPending) {reply(202,"{\"accepted\":true}");return;}
+  if(testPending) {replyControlAck(202);return;}
   const uint16_t sent=sendFrame(RC_ACTUATOR,(int16_t)mode,(int16_t)value);
-  if(!testBusy()) {pendingTestSeq=sent;testQueuedAt=lastPC;testPending=true;}
-  reply(202,"{\"accepted\":true}");
+  ++actuatorForwards;
+  if(!testBusy()) {
+    pendingTestSeq=sent;testQueuedAt=lastPC;testPending=true;
+  }
+  replyControlAck(202);
 }
 static void handleUpper() {
   if(otaLocked) {reply(423,"{\"error\":\"firmware maintenance lock\"}");return;}
@@ -122,7 +142,7 @@ static void handleUpper() {
   if(!token || (uint32_t)t!=token || (uint32_t)s<=lastWebSeq) {
     reply(409,"{\"error\":\"expired session or old sequence\"}");return;
   }
-  if((uint32_t)(millis()-lastPC)>=PC_LEASE_MS || !mcuLive() || mcuEstop ||
+  if(webLeaseExpired(millis(),mask!=0) || !mcuLive() || mcuEstop ||
      !mcuArmed || awaitingArm || !upperLive()) {
     stopAll();reply(409,"{\"error\":\"arm and connect compatible STM32 firmware first\"}");return;
   }
