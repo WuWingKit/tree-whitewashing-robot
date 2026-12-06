@@ -13,7 +13,7 @@
 #include "ota_ui.h"
 
 #define DUAL_CAMERA_VERSION "0.6.1-spi-diagnostics"
-#define STM32_HUB_VERSION "0.7.12-v42-servo-cam2"
+#define STM32_HUB_VERSION "0.7.19-v42-spray-autonomous"
 #if defined(TREE_CAMERA_STM32_HUB)
 static const char *FW_VERSION=STM32_HUB_VERSION;
 #elif defined(TREE_CAMERA_SPI)
@@ -49,6 +49,7 @@ static void otaCancel() {
 }
 static void otaPrepare() {
   if(!otaAuthenticate()) {otaChallenge();return;}
+  if(sprayMaintenanceBlocked()) {reply(409,"{\"error\":\"请先停止喷涂或点动\"}");return;}
   if(otaFromCloud) {reply(409,"{\"error\":\"cloud OTA in progress\"}");return;}
   if(otaWriting || otaSucceeded) {reply(409,"{\"error\":\"update already active\"}");return;}
   long size;
@@ -146,7 +147,7 @@ static void otaService() {
 }
 static void otaRoutes() {
   mbedtls_sha256_init(&otaHash);
-  const char *headers[]={"X-OTA-Token"};server.collectHeaders(headers,1);
+  const char *headers[]={"X-OTA-Token","X-Tree-Bench"};server.collectHeaders(headers,2);
   server.on("/update",HTTP_GET,[](){
     if(!otaAuthenticate()) {otaChallenge();return;}
     server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",OTA_UI);

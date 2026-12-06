@@ -4,6 +4,9 @@
 #include "board_config.h"
 #include "robot_pinmap.h"
 #include "rc_control.h"
+#include "rc_spray_bench.h"
+#include "rc_wheel_pid.h"
+#include "wheel_encoder.h"
 #include "tof.h"
 #include <stdbool.h>
 #ifdef TREE_STM32_SLOT
@@ -32,7 +35,9 @@ static const int signs[]={MOTOR1_SIGN,MOTOR2_SIGN,MOTOR3_SIGN,MOTOR4_SIGN};
 static const uint8_t motor_sides[]=MOTOR_LOGICAL_SIDES;
 
 #if ROBOT_HAS_UPPER_ACTUATORS
+#include "spray_store.h"
 static uint8_t applied_test;
+static spray_bench_t spray;
 static uint32_t servo_at,slide_at;
 static uint16_t servo_position=1500,slide_hz;
 static volatile uint8_t servo_index;
@@ -65,11 +70,10 @@ void USART1_IRQHandler(void) {
     }
 }
 
-static bool servo_jog(uint32_t now) {
+static bool servo_send(uint16_t target, uint32_t now) {
     if(servo_uart_active || !(USART1->SR&USART_SR_TC) || now-servo_at<100u) return false;
-    int next=(int)servo_position+((int16_t)control.test_value>0?20:-20);
-    if(next<600 || next>2400) return true;
-    servo_position=(uint16_t)next;
+    int next=target;
+    servo_position=target;
     for(unsigned i=9;i>5;--i) {servo_packet[i-1]=(char)('0'+next%10);next/=10;}
 #ifdef TREE_F407_UVC
     /* Keep camera debug text and ZP10S frames on their respective TX pins. */
@@ -83,6 +87,11 @@ static bool servo_jog(uint32_t now) {
     __DMB();
     USART1->CR1|=USART_CR1_TXEIE;
     return true;
+}
+
+static bool servo_jog(uint32_t now) {
+    const int next=(int)servo_position+((int16_t)control.test_value>0?20:-20);
+    return next<600 || next>2400 || servo_send((uint16_t)next,now);
 }
 
 /* Keep the outputs low when idle. PG6/ENA remains at its existing idle level:
@@ -110,6 +119,50 @@ static void test_init(void) {
 static void slide_rate(uint16_t hz) {
     uint32_t ticks=(1000000u+hz-1u)/hz;
     TIM8->ARR=ticks-1u;TIM8->CCR1=ticks/2u;
+}
+
+static bool spray_slide_start(bool direction_a, uint16_t count, uint16_t hz) {
+    HAL_GPIO_WritePin(ROBOT_STEP_DIRECTION_PORT,ROBOT_STEP_DIRECTION_PIN,
+                      direction_a?GPIO_PIN_SET:GPIO_PIN_RESET);
+    TIM8->CR1=TIM_CR1_ARPE|TIM_CR1_OPM;
+    TIM8->RCR=count-1u;
+    slide_rate(hz);
+    TIM8->CCMR1=TIM_OCMODE_PWM2|TIM_CCMR1_OC1PE;
+    TIM8->SR=0;
+    TIM8->EGR=TIM_EGR_UG;
+    /* The next update after this preload event marks burst completion. */
+    unsigned attempts=100;
+    while(!(TIM8->SR&TIM_SR_UIF) && --attempts) {}
+    if(!attempts) return false;
+    TIM8->SR=0;
+    TIM8->CR1|=TIM_CR1_CEN;
+    return true;
+}
+
+static spray_slide_t spray_slide_status(void) {
+    if(TIM8->CR1&TIM_CR1_CEN) return SPRAY_SLIDE_RUNNING;
+    return TIM8->SR&TIM_SR_UIF?SPRAY_SLIDE_IDLE:SPRAY_SLIDE_FAILED;
+}
+
+static bool spray_servo_busy(void) {return servo_uart_active;}
+
+static void spray_shutdown(void) {
+    HAL_GPIO_WritePin(ROBOT_IRF2_PORT,ROBOT_IRF2_PIN,GPIO_PIN_RESET);
+    test_stop_outputs();
+}
+
+static const spray_outputs_t spray_io={
+    spray_slide_start,spray_slide_status,servo_send,spray_servo_busy,spray_shutdown,spray_flash_save
+};
+
+static uint16_t spray_flags(uint32_t now) {
+    return RC_SPRAY_STATUS_TAG | RC_SPRAY_RESUME_SUPPORTED | (uint16_t)spray.state |
+           ((spray_calibrating(&spray) && now-spray.lease_at>=RC_SPRAY_MCU_TIMEOUT_MS)?RC_SPRAY_PAUSED:0) |
+           (spray.low_set?RC_SPRAY_LOW_SET:0) | (spray.high?RC_SPRAY_HIGH_SET:0) |
+           (spray.opened?RC_SPRAY_OPEN_SET:0) | (spray.closed?RC_SPRAY_CLOSE_SET:0) |
+           (spray.pump?RC_SPRAY_RUNNING_PUMP:0) | (spray.up_a?RC_SPRAY_UP_A:0) |
+           ((spray.slide_delta || spray.servo_pending)?RC_SPRAY_BUSY:0) |
+           (spray_ready(&spray)?RC_SPRAY_READY:0);
 }
 
 static void test_outputs(uint32_t now) {
@@ -142,18 +195,62 @@ static void test_outputs(uint32_t now) {
 }
 #endif
 
+#if ROBOT_WIRING_PROFILE == 2 && ROBOT_WHEEL_MODE
+static int16_t wheel_cps[4];
+static uint8_t wheel_fault;
+#if ROBOT_WHEEL_MODE == 2
+static int16_t wheel_pwm[4];
+static rc_wheel_pid_t wheel_pid[4];
+static const rc_wheel_pid_config_t wheel_config={ROBOT_WHEEL_FULL_SCALE_CPS,0.6f,1.1f,0.25f};
+#endif
+
+static void wheel_feedback(uint32_t now) {
+    static uint32_t sampled_at;
+    const uint32_t elapsed=now-sampled_at;
+#if ROBOT_WHEEL_MODE == 2
+    for(unsigned i=0;i<4;++i) {
+        if(!control.output[motor_sides[i]]) {
+            wheel_pwm[i]=0;
+            wheel_pid[i]=(rc_wheel_pid_t){0};
+        }
+    }
+#endif
+    if(elapsed<RC_WHEEL_WINDOW_MS) return;
+    sampled_at=now;
+    const uint8_t overflow=wheel_encoder_sample(wheel_cps,elapsed);
+#if ROBOT_WHEEL_MODE == 2
+    if(!control.armed || control.estop) return;
+    for(unsigned i=0;i<4;++i) {
+        int16_t request=control.output[motor_sides[i]];
+        if(!(MOTOR_ENABLE_MASK&(1u<<i)) || !request) continue;
+        if((overflow&(1u<<i)) || elapsed>RC_WHEEL_MAX_SAMPLE_MS ||
+           !rc_wheel_pid_step(&wheel_pid[i],&wheel_config,request,wheel_cps[i],
+                              (uint16_t)elapsed,&wheel_pwm[i])) wheel_fault|=(uint8_t)(1u<<i);
+    }
+    if(wheel_fault) rc_control_stop(&control,now);
+#else
+    wheel_fault=overflow;
+#endif
+}
+#endif
+
 static void outputs(void) {
     unsigned i;
 #if ROBOT_HAS_UPPER_ACTUATORS
     /* Confirmed by the module owner: HIGH=ON, LOW=OFF. */
     uint8_t mask=control.armed && !control.estop?control.upper_output:0;
+    if(spray.pump && !control.estop) mask=RC_UPPER_PUMP;
     HAL_GPIO_WritePin(ROBOT_IRF1_PORT,ROBOT_IRF1_PIN,(mask&RC_UPPER_MIXER)?GPIO_PIN_SET:GPIO_PIN_RESET);
     HAL_GPIO_WritePin(ROBOT_IRF2_PORT,ROBOT_IRF2_PIN,(mask&RC_UPPER_PUMP)?GPIO_PIN_SET:GPIO_PIN_RESET);
     HAL_GPIO_WritePin(ROBOT_IRF3_PORT,ROBOT_IRF3_PIN,GPIO_PIN_RESET);
     HAL_GPIO_WritePin(ROBOT_IRF4_PORT,ROBOT_IRF4_PIN,GPIO_PIN_RESET);
 #endif
     for(i=0;i<4;i++) {
-        int value=control.output[motor_sides[i]]*signs[i];
+        const int command=control.output[motor_sides[i]];
+        int value=command*signs[i];
+#if ROBOT_WIRING_PROFILE == 2 && ROBOT_WHEEL_MODE == 2
+        value=command*wheel_pwm[i]>0?wheel_pwm[i]*signs[i]:0;
+#endif
         if(!(MOTOR_ENABLE_MASK&(1u<<i))) value=0;
         /* PWM is zero BEFORE changing direction. Never PWM the IN pins. */
         if(!value) {
@@ -173,6 +270,7 @@ static void fatal(void) {
     __HAL_RCC_TIM1_CLK_ENABLE();TIM1->CCR1=0;TIM1->CCR2=0;TIM1->CCR3=0;TIM1->CCR4=0;
     TIM1->BDTR&=~TIM_BDTR_MOE;
 #if ROBOT_HAS_UPPER_ACTUATORS
+    __HAL_RCC_TIM8_CLK_ENABLE();TIM8->BDTR&=~TIM_BDTR_MOE;TIM8->CR1=0;
     __HAL_RCC_GPIOA_CLK_ENABLE();__HAL_RCC_GPIOD_CLK_ENABLE();__HAL_RCC_GPIOG_CLK_ENABLE();
     HAL_GPIO_WritePin(ROBOT_IRF1_PORT,ROBOT_IRF1_PIN,GPIO_PIN_RESET);
     HAL_GPIO_WritePin(ROBOT_IRF2_PORT,ROBOT_IRF2_PIN,GPIO_PIN_RESET);
@@ -302,7 +400,9 @@ static bool handle_iap(const rc_frame_t *frame) {
     if(frame->type==STM32_IAP_ENTER) {
         if(iap_confirmed && frame->left==STM32_OTA_ENTER_KEY && frame->right==STM32_OTA_VERSION &&
            !control.armed && !control.estop && !control.output[0] && !control.output[1] &&
-           !control.upper_output && !control.test_mode && !servo_uart_active && !applied_test) {
+           !control.upper_output && !control.test_mode && !servo_uart_active && !applied_test &&
+           (spray.state==SPRAY_OFF || spray.state==SPRAY_FAULT ||
+            (spray_calibrating(&spray) && !spray.slide_delta && !spray.servo_pending && !spray.hold_mode))) {
             volatile uint32_t *handoff=(volatile uint32_t *)STM32_OTA_REQUEST_ADDRESS;
             handoff[0]=STM32_OTA_TRY_KEY;
             handoff[1]=~STM32_OTA_TRY_KEY;
@@ -334,7 +434,13 @@ void robot_control_poll(void) {
         if(rx_fault) {
             __disable_irq();tail=head;rx_fault=0;__enable_irq();
             parser.used=0;rc_control_stop(&control,now);
+#if ROBOT_HAS_UPPER_ACTUATORS
+            spray.hold_mode=0;
+#endif
         }
+#if ROBOT_HAS_UPPER_ACTUATORS
+        spray_guard(&spray,&spray_io,control.estop,now);
+#endif
         while(tail!=head && budget--) {
             uint8_t byte=rx[tail];tail=(uint8_t)((tail+1u)&127u);
             if(rc_feed(&parser,byte,&frame)) {
@@ -344,13 +450,42 @@ void robot_control_poll(void) {
 #ifdef TREE_STM32_SLOT
                 if(handle_iap(&frame)) continue;
 #endif
+#if ROBOT_HAS_UPPER_ACTUATORS
+                if(frame.type==RC_SPRAY) {
+                    if(!control.estop && !control.armed && !control.test_mode && !applied_test)
+                        spray_command(&spray,&spray_io,&frame,servo_position,now);
+                    continue;
+                }
+                if(spray.state!=SPRAY_OFF) {
+                    if(frame.type==RC_STOP) {
+                        if(frame.left==SPRAY_STOP_OPERATOR)
+                            spray_stop(&spray,&spray_io,SPRAY_STOP_OPERATOR);
+                    }
+                    else continue;
+                }
+#endif
+#if ROBOT_WIRING_PROFILE == 2 && ROBOT_WHEEL_MODE == 2
+                if(rc_control_command(&control,&frame,now) && frame.type==RC_ARM) {
+                    wheel_fault=0;
+                    for(unsigned i=0;i<4;++i) {
+                        wheel_pid[i]=(rc_wheel_pid_t){0};
+                        wheel_pwm[i]=0;
+                    }
+                }
+#else
                 rc_control_command(&control,&frame,now);
+#endif
             }
         }
-        rc_control_tick(&control,now);outputs();
+        rc_control_tick(&control,now);
 #if ROBOT_HAS_UPPER_ACTUATORS
-        test_outputs(now);
+        if(spray.state==SPRAY_OFF) test_outputs(now);
+        else spray_tick(&spray,&spray_io,control.estop,now);
 #endif
+#if ROBOT_WIRING_PROFILE == 2 && ROBOT_WHEEL_MODE
+        wheel_feedback(now);
+#endif
+        outputs();
         if((uint32_t)(now-last_status)>=100u) {
             last_status=now;frame.type=control.estop?RC_STATUS_ESTOP:
                 (control.armed?RC_STATUS_ARMED:RC_STATUS_DISARMED);
@@ -370,10 +505,12 @@ void robot_control_poll(void) {
             frame.left=RC_MAX_DUTY;frame.right=0;
             rc_encode(raw,&frame);(void)uart_send_frame(raw);
             frame.type=RC_STATUS_UPPER;frame.seq=control.upper_seq;
-            frame.left=control.upper_output;frame.right=RC_UPPER_STATUS_TAG;
+            frame.left=spray.pump?RC_UPPER_PUMP:control.upper_output;frame.right=RC_UPPER_STATUS_TAG;
             rc_encode(raw,&frame);
             if(!uart_send_frame(raw)) {
-                rc_control_stop(&control,now);outputs();
+                rc_control_stop(&control,now);
+                spray.hold_mode=0;
+                outputs();
                 test_outputs(now);
             }
             frame.type=RC_STATUS_ACTUATOR;frame.seq=control.test_seq;
@@ -395,6 +532,65 @@ void robot_control_poll(void) {
             rc_encode(raw,&frame);(void)uart_send_frame(raw);
 #endif
         }
+#if ROBOT_HAS_UPPER_ACTUATORS
+        static uint32_t last_spray_report,last_spray_cal,last_spray_cfg;
+        if(now-last_spray_cfg>=170u) {
+            frame.type=RC_STATUS_SPRAY_CONFIG;
+            frame.seq=0;
+            frame.left=0;
+#ifdef TREE_STM32_SLOT
+            frame.left|=RC_SPRAY_CFG_AUTONOMOUS;
+#endif
+            if(spray_saved(&spray)) frame.left|=RC_SPRAY_CFG_STORED;
+            if(spray_saved(&spray) && !spray.low_set) frame.left|=RC_SPRAY_CFG_NEEDS_LOW;
+            if(spray.hold_mode) frame.left|=RC_SPRAY_CFG_HOLDING;
+            if(spray_ready(&spray)) frame.left|=RC_SPRAY_CFG_READY;
+            frame.right=0;
+            rc_encode(raw,&frame);
+            if(uart_send_frame(raw)) last_spray_cfg=now;
+        }
+        if(now-last_spray_cal>=170u) {
+            frame.type=RC_STATUS_SPRAY_CAL;
+            frame.seq=spray.jog_hz;
+            frame.left=(int16_t)(uint16_t)spray.high;
+            frame.right=(int16_t)((uint32_t)spray.high>>16);
+            rc_encode(raw,&frame);
+            if(uart_send_frame(raw)) last_spray_cal=now;
+        }
+        if(now-last_spray_report>=100u) {
+            frame.type=RC_STATUS_SPRAY;frame.seq=spray.last_command;
+            frame.left=(int16_t)spray_flags(now);
+            frame.right=(int16_t)(((uint16_t)spray.reason<<8)|spray.result);
+            rc_encode(raw,&frame);
+            if(uart_send_frame(raw)) {
+                last_spray_report=now;
+                const uint32_t position=(uint32_t)spray.position;
+                frame.type=RC_STATUS_SPRAY_POSITION;
+                frame.left=(int16_t)(uint16_t)position;frame.right=(int16_t)(position>>16);
+                rc_encode(raw,&frame);(void)uart_send_frame(raw);
+            }
+        }
+#endif
+#if ROBOT_WIRING_PROFILE == 2 && ROBOT_WHEEL_MODE
+        static uint32_t last_wheels;
+        static uint8_t next_wheels;
+        if(now-last_wheels>=90u) {
+            frame.seq=0;
+            if(next_wheels<2) {
+                const unsigned first=2u*next_wheels;
+                frame.type=next_wheels?RC_STATUS_ENCODER_34:RC_STATUS_ENCODER_12;
+                frame.left=wheel_cps[first];frame.right=wheel_cps[first+1];
+            } else {
+                frame.type=RC_STATUS_ENCODER_MODE;
+                frame.left=ROBOT_WHEEL_MODE;frame.right=wheel_fault;
+            }
+            rc_encode(raw,&frame);
+            if(uart_send_frame(raw)) {
+                last_wheels=now;
+                next_wheels=(uint8_t)((next_wheels+1u)%3u);
+            }
+        }
+#endif
         HAL_GPIO_WritePin(GPIOF,GPIO_PIN_9,control.armed?GPIO_PIN_RESET:GPIO_PIN_SET);
         HAL_GPIO_WritePin(GPIOF,GPIO_PIN_10,(now/500u)&1u?GPIO_PIN_RESET:GPIO_PIN_SET);
         tof_tick(now);
@@ -437,8 +633,12 @@ int main(void) {
     clock_init();gpio_init();pwm_init();uart_init();
 #if ROBOT_HAS_UPPER_ACTUATORS
     test_init();
+    spray_flash_load(&spray.stored);
 #endif
     rc_control_init(&control,HAL_GetTick());
+#if ROBOT_WIRING_PROFILE == 2 && ROBOT_WHEEL_MODE
+    wheel_encoder_init();
+#endif
     tof_init();
     watchdog.Instance=IWDG;watchdog.Init.Prescaler=IWDG_PRESCALER_64;
     watchdog.Init.Reload=500;check(HAL_IWDG_Init(&watchdog)); /* ~1s, LSI tolerance applies */

@@ -6,6 +6,7 @@
 #include "esp_http_client.h"
 #include "nvs.h"
 #include "cJSON.h"
+#include "hotspot_internet.h"
 extern "C" {
 #include "camera_link_esp.h"
 }
@@ -135,13 +136,14 @@ void captureSnapshot() {
       ",\"stm32_generation\":"+String(stm32IapLive()?mcuIapGeneration:0)+
       ",\"stm32_online\":"+(mcuLive()?"true":"false")+
       ",\"local_enable\":"+(authorized&&!otaLocked&&!scanPending?"true":"false")+
-      ",\"lan_control\":"+(token?"true":"false")+
+      ",\"lan_control\":"+((token || sprayMaintenanceBlocked())?"true":"false")+
       ",\"estop\":"+(mcuEstop?"true":"false")+
       ",\"armed\":"+(applied.grant && mcuArmed && !waitingArm?"true":"false")+
       ",\"control_grant\":"+String(applied.grant)+",\"rejected_grant\":"+String(rejectedGrant)+
       ",\"jog\":{\"id\":"+String(lastJog)+",\"grant\":"+String(applied.grant)+",\"phase\":\""+jogPhase+"\"}"+
       ",\"cloud_ota\":true"+
       ",\"rssi_dbm\":"+String(WiFi.RSSI())+
+      ",\"hotspot_ipv4_sharing\":"+(hotspot::online.load()?"true":"false")+
       ",\"upper\":"+upperJSON()+",\"actuator_test\":"+testJSON()+
       ",\"tof\":"+sensorRangeJSON()+",\"cameras\":";
     cJSON *list=cameras_json();
@@ -242,6 +244,7 @@ void pushTask(void *) {
     auto *jpeg=(uint8_t*)heap_caps_malloc(maxJpeg,MALLOC_CAP_SPIRAM);
     uint32_t lastReport=0,lastFrame=0,sentSequence[2]={};
     for (;;) {
+        hotspot::tick(millis());
         if (network()) {
             uint32_t now=millis();
             if (!fresh(now,lastReport,700)) {
@@ -321,7 +324,7 @@ static void cloudTick(uint32_t now) {
             if (next.camera) cameras_select(next.camera-1,1);
             else cameras_stop();
         }
-        if (!next.stale && (!authorized || token || otaLocked || scanPending || !mcuLive() || mcuEstop || !next.grant ||
+        if (!next.stale && (!authorized || token || sprayOwnsControl() || otaLocked || scanPending || !mcuLive() || mcuEstop || !next.grant ||
             !before(now,next.deadline) || next.grant==rejectedGrant)) {
             if (applied.grant) stopAll();
             if (next.grant) rejectedGrant=next.grant;
@@ -336,7 +339,7 @@ static void cloudTick(uint32_t now) {
     if (waitingArm && mcuArmed && (int16_t)(mcuStatusSeq-cloudArmSeq)>=0) waitingArm=false;
     if (!strcmp(jogPhase,"sent") && !testPending && mcuTestSeq==pendingTestSeq)
         jogPhase="confirmed";
-    if (applied.grant && (!authorized || token || otaLocked || scanPending || !mcuLive() || mcuEstop ||
+    if (applied.grant && (!authorized || token || sprayOwnsControl() || otaLocked || scanPending || !mcuLive() || mcuEstop ||
         (testBusy() && !testLive()) || (testPending && !fresh(now,testQueuedAt,400)) ||
         !driveWithinLimit(applied.left,applied.right) || !before(now,applied.deadline) ||
         (waitingArm ? !fresh(now,armAt,200) : !mcuArmed))) stopAll();

@@ -399,6 +399,21 @@
               <FileType>1</FileType>
               <FilePath>..\common\rc_control.c</FilePath>
             </File>
+            <File>
+              <FileName>rc_spray_bench.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\common\rc_spray_bench.c</FilePath>
+            </File>
+            <File>
+              <FileName>rc_wheel_pid.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\common\rc_wheel_pid.c</FilePath>
+            </File>
+            <File>
+              <FileName>wheel_encoder.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>App\wheel_encoder.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -889,6 +904,21 @@
               <FileType>1</FileType>
               <FilePath>..\common\rc_control.c</FilePath>
             </File>
+            <File>
+              <FileName>rc_spray_bench.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\common\rc_spray_bench.c</FilePath>
+            </File>
+            <File>
+              <FileName>rc_wheel_pid.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\common\rc_wheel_pid.c</FilePath>
+            </File>
+            <File>
+              <FileName>wheel_encoder.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>App\wheel_encoder.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -1378,6 +1408,21 @@
               <FileName>rc_control.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\common\rc_control.c</FilePath>
+            </File>
+            <File>
+              <FileName>rc_spray_bench.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\common\rc_spray_bench.c</FilePath>
+            </File>
+            <File>
+              <FileName>rc_wheel_pid.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\common\rc_wheel_pid.c</FilePath>
+            </File>
+            <File>
+              <FileName>wheel_encoder.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>App\wheel_encoder.c</FilePath>
             </File>
           </Files>
         </Group>

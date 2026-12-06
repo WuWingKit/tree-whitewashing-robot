@@ -26,12 +26,15 @@ def application(path, base):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--keil', type=Path, default=Path('E:/Keil_v5'))
+    p.add_argument('--wheel-mode', choices=['off','feedback','pid'], default='off')
     args = p.parse_args()
-    output = ROOT/'stm32/build/pcb_v2_iap'
+    wheel_mode={'off':0,'feedback':1,'pid':2}[args.wheel_mode]
+    folder='pcb_v2_iap' if not wheel_mode else f'pcb_v2_iap_{args.wheel_mode}'
+    output = ROOT/'stm32/build'/folder
     build(args.keil, 'pcb_v2', output/'boot', limit=0x4000, boot=True)
     apps = []
     for slot, address in zip(('a', 'b'), SLOTS):
-        build(args.keil, 'pcb_v2', output/slot, address, FOOTER_OFFSET)
+        build(args.keil, 'pcb_v2', output/slot, address, FOOTER_OFFSET,wheel_mode=wheel_mode)
         apps.append(application(output/slot/'remote_control.bin', address))
     header = struct.pack('<8s4I', IMAGE_MAGIC, len(apps[0]), zlib.crc32(apps[0]), len(apps[1]), zlib.crc32(apps[1]))
     (output/'stm32_ota.bin').write_bytes(header + b''.join(apps))

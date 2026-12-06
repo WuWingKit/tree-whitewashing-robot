@@ -1,0 +1,162 @@
+#pragma once
+
+static const uint32_t SPRAY_ACTIVE_LEASE_MS=800, SPRAY_CAL_LEASE_MS=8000, SPRAY_HOLD_LEASE_MS=280;
+static uint32_t sprayToken=0,sprayWebAt=0,sprayMcuAt=0,sprayWebSeq=0;
+static uint16_t sprayFlags=0,sprayAck=0,sprayEnterSeq=0,sprayPending=0,sprayJogHz=0;
+static uint8_t sprayResult=0,sprayReason=0,sprayPendingOp=0,sprayConfig=0;
+static uint32_t sprayHoldAt=0;
+static bool sprayHeld=false;
+static uint32_t sprayStopAt=0;
+static bool sprayStopPending=false;
+static int32_t sprayPosition=0,sprayHigh=0;
+static bool spraySeen=false,sprayEntering=false,sprayWaiting=false;
+
+static uint8_t sprayState() {return sprayFlags&RC_SPRAY_STATE_MASK;}
+static bool sprayLive() {return spraySeen && (uint32_t)(millis()-sprayMcuAt)<MCU_LEASE_MS;}
+static bool sprayResumable() {return (sprayFlags&RC_SPRAY_RESUME_SUPPORTED)!=0;}
+static bool sprayAutonomous() {return (sprayConfig&RC_SPRAY_CFG_AUTONOMOUS)!=0;}
+static bool sprayCalibration() {return sprayState()==1 || sprayState()==8;}
+static bool sprayAutomatic() {
+    return (sprayState()>=2 && sprayState()<=7) ||
+           (sprayWaiting && (sprayPendingOp==RC_SPRAY_START_DRY || sprayPendingOp==RC_SPRAY_START_WET ||
+                            sprayPendingOp==RC_SPRAY_AUTO_DRY || sprayPendingOp==RC_SPRAY_AUTO_WET));
+}
+static void sprayOperatorStop() {
+    sprayStopAt=millis();
+    sprayStopPending=true;
+    sendFrame(RC_STOP,SPRAY_STOP_OPERATOR);
+}
+static bool sprayMaintenanceBlocked() {
+    return sprayAutomatic() || sprayHeld ||
+           (sprayCalibration() && (sprayFlags&RC_SPRAY_BUSY));
+}
+static uint32_t sprayLeaseLength() {
+    return sprayResumable() && !sprayAutomatic()?SPRAY_CAL_LEASE_MS:SPRAY_ACTIVE_LEASE_MS;
+}
+static bool sprayOwnsControl() {return sprayToken || (spraySeen && sprayState()!=0);}
+static void sprayCancelLease() {
+    sprayToken=0;sprayEntering=false;sprayWaiting=false;sprayHeld=false;
+}
+static int32_t sprayCounter(const rc_frame_t &frame) {
+    const uint32_t bits=((uint32_t)(uint16_t)frame.right<<16)|(uint16_t)frame.left;
+    return (int32_t)bits;
+}
+static void spraySnapshot(const rc_frame_t &frame) {
+    if(frame.type==RC_STATUS_SPRAY && (frame.left&RC_SPRAY_STATUS_TAG)) {
+        spraySeen=true;sprayMcuAt=millis();
+        sprayFlags=(uint16_t)frame.left;sprayAck=frame.seq;
+        sprayResult=(uint8_t)frame.right;sprayReason=(uint8_t)((uint16_t)frame.right>>8);
+        if(sprayEntering && sprayAck==sprayEnterSeq && sprayCalibration() && sprayResult==RC_SPRAY_OK)
+            sprayEntering=false;
+        if(sprayWaiting && sprayAck==sprayPending) {
+            sprayWaiting=false;
+            if(sprayAutonomous() && sprayResult==RC_SPRAY_OK &&
+               (sprayPendingOp==RC_SPRAY_AUTO_DRY || sprayPendingOp==RC_SPRAY_AUTO_WET))
+                sprayCancelLease();
+        }
+    } else if(frame.type==RC_STATUS_SPRAY_POSITION) {
+        sprayPosition=sprayCounter(frame);
+    } else if(frame.type==RC_STATUS_SPRAY_CAL) {
+        sprayHigh=sprayCounter(frame);sprayJogHz=frame.seq;
+    } else if(frame.type==RC_STATUS_SPRAY_CONFIG) {
+        sprayConfig=(uint8_t)frame.left;
+    }
+}
+
+static String sprayJSON() {
+    return String("{\"available\":")+(sprayLive() && mcuLive()?"true":"false")+
+      ",\"estop\":"+(mcuEstop?"true":"false")+",\"state\":"+String(sprayState())+
+      ",\"flags\":"+String(sprayFlags)+",\"position\":"+String(sprayPosition)+
+      ",\"high\":"+String(sprayHigh)+",\"jog_hz\":"+String(sprayJogHz)+",\"config\":"+String(sprayConfig)+
+      ",\"owner\":"+(sprayToken?"true":"false")+
+      ",\"ack\":"+String(sprayAck)+",\"result\":"+String(sprayResult)+",\"reason\":"+String(sprayReason)+
+      ",\"servo\":"+String(mcuServoTarget)+",\"wheel_left\":"+String(mcuLeft)+
+      ",\"wheel_right\":"+String(mcuRight)+"}";
+}
+static void sprayRequest() {
+    if(server.header("X-Tree-Bench")!="1") {reply(403,"{\"error\":\"local bench header required\"}");return;}
+    long op,arg,owner,seq;
+    if(!numberArg("op",RC_SPRAY_ENTER,RC_SPRAY_AUTO_WET,op) ||
+       !numberArg("arg",-3600,3600,arg) ||
+       (op>=RC_SPRAY_HOLD_SLIDE && !sprayAutonomous()) ||
+       (op==RC_SPRAY_JOG_RATE && !sprayResumable())) {
+        reply(400,"{\"error\":\"参数无效或需要升级台架固件\"}");return;
+    }
+    if(otaLocked || !mcuLive() || !sprayLive() || mcuEstop) {
+        reply(503,"{\"error\":\"STM32 台架固件未就绪、正在升级或急停已触发\"}");return;
+    }
+    const uint32_t now=millis();
+    if(op==RC_SPRAY_ENTER) {
+        const bool resume=sprayResumable() && sprayCalibration();
+        if(arg || sprayStopPending || sprayToken || token || mcuArmed || mcuLeft || mcuRight || mcuUpperMask ||
+           mcuTestMode || (sprayState()!=0 && sprayState()!=9 && !resume)
+#ifdef TREE_CAMERA_STM32_HUB
+           || cloudControlActive()
+#endif
+        ) {
+            reply(409,"{\"error\":\"已有操控会话，请等待控制权释放后再试\"}");return;
+        }
+        if(!resume) stopAll();
+        do {sprayToken=esp_random()&0x7fffffffu;} while(!sprayToken);
+        sprayWebAt=now;sprayWebSeq=0;sprayEntering=true;
+        sprayEnterSeq=sendFrame(RC_SPRAY,RC_SPRAY_ENTER);
+        reply(202,String("{\"token\":")+String(sprayToken)+",\"seq\":"+String(sprayEnterSeq)+"}");
+        return;
+    }
+    if(!numberArg("token",1,2147483647L,owner) || !numberArg("seq",1,2147483647L,seq) ||
+       (uint32_t)owner!=sprayToken || (uint32_t)seq<=sprayWebSeq ||
+       now-sprayWebAt>=sprayLeaseLength()) {
+        reply(409,"{\"error\":\"台架会话已结束\",\"session_expired\":true}");return;
+    }
+    if(sprayEntering || (sprayWaiting && op!=RC_SPRAY_HEARTBEAT && op!=RC_SPRAY_EXIT)) {
+        reply(409,"{\"error\":\"正在等待 STM32 确认前一条指令\"}");return;
+    }
+    sprayWebSeq=(uint32_t)seq;
+    if(op==RC_SPRAY_HEARTBEAT) {
+        if((arg!=0 && arg!=1) || sprayState()==0 || sprayState()==9) {
+            sprayCancelLease();
+            reply(409,"{\"error\":\"台架已停止\",\"session_expired\":true}");return;
+        }
+        sprayWebAt=now;
+        if(!arg) sprayHeld=false;
+        else if(sprayHeld) sprayHoldAt=now;
+        reply(200,sprayJSON());
+        return;
+    }
+    if(sprayResumable() && op!=RC_SPRAY_EXIT && (sprayFlags&RC_SPRAY_PAUSED)) {
+        reply(409,"{\"error\":\"车端通信正在恢复，请稍后重试\"}");return;
+    }
+    if(op==RC_SPRAY_HOLD_SLIDE || op==RC_SPRAY_HOLD_SERVO) {
+        sprayHeld=true;
+        sprayHoldAt=now;
+    }
+    const uint16_t command=sendFrame(RC_SPRAY,(int16_t)op,(int16_t)arg);
+    if(op==RC_SPRAY_EXIT) sprayCancelLease();
+    else {sprayWaiting=true;sprayPending=command;sprayPendingOp=(uint8_t)op;}
+    reply(202,String("{\"seq\":")+String(command)+"}");
+}
+static bool sprayRelay(uint32_t now) {
+    if(sprayStopPending) {
+        if(now-sprayStopAt>=1600u || (sprayLive() && (sprayState()==0 || sprayState()==9)))
+            sprayStopPending=false;
+        else {sendFrame(RC_STOP,SPRAY_STOP_OPERATOR);return true;}
+    }
+    if(sprayAutonomous() && sprayAutomatic()) {
+        if(sprayCalibration() && sprayWaiting && now-sprayWebAt>=3000u) sprayCancelLease();
+        return true;
+    }
+    if(!sprayToken) return sprayResumable() && sprayCalibration();
+    const bool active=sprayAutomatic();
+    if(otaLocked || mcuEstop || (active && (!mcuLive() || !sprayLive())) ||
+       now-sprayWebAt>=sprayLeaseLength() ||
+       (!sprayEntering && sprayLive() && (sprayState()==0 || sprayState()==9))) {
+        const bool preserve=sprayResumable() && sprayCalibration() && !active && !otaLocked && !mcuEstop;
+        sprayCancelLease();
+        if(!preserve) sendFrame(RC_STOP,SPRAY_STOP_LINK);
+        return true;
+    }
+    if(sprayHeld && now-sprayHoldAt>=SPRAY_HOLD_LEASE_MS) sprayHeld=false;
+    if(!sprayEntering && mcuLive() && sprayLive())
+        sendFrame(RC_SPRAY,RC_SPRAY_HEARTBEAT,sprayHeld?1:0);
+    return true;
+}

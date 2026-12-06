@@ -7,7 +7,7 @@ import hashlib
 import runpy
 from prepare import ROOT, HAL_NAMES, CAMERA_HAL, USB_HOST_CORE, enable_full_speed_isoc
 
-def build(keil, profile, destination=None, address=0x08000000, limit=0x100000, boot=False):
+def build(keil, profile, destination=None, address=0x08000000, limit=0x100000, boot=False, wheel_mode=0):
     runpy.run_path(str(ROOT.parent/"board_profiles/generate.py"))["generate"](check=True)
     tools = keil/"ARM/ARMCC/bin"
     profiles = ROOT.parents[0]/"board_profiles/pinmaps.json"
@@ -18,7 +18,8 @@ def build(keil, profile, destination=None, address=0x08000000, limit=0x100000, b
     out.mkdir(parents=True, exist_ok=True)
     includes = [ROOT/"stm32/App", ROOT/"common", ROOT/"stm32/.vendor/CORE",
                 ROOT/"stm32/.vendor/USER", ROOT/"stm32/.vendor/HALLIB/STM32F4xx_HAL_Driver/Inc"]
-    sources = [ROOT/"stm32/App/main.c", ROOT/"stm32/App/tof.c", ROOT/"common/rc_protocol.c", ROOT/"common/rc_control.c",
+    sources = [ROOT/"stm32/App/main.c", ROOT/"stm32/App/tof.c", ROOT/"common/rc_protocol.c", ROOT/"common/rc_control.c", ROOT/"common/rc_spray_bench.c", ROOT/"common/rc_wheel_pid.c",
+               ROOT/"stm32/App/wheel_encoder.c",
                ROOT/"stm32/.vendor/USER/system_stm32f4xx.c"]
     sources += [ROOT/"stm32/.vendor/HALLIB/STM32F4xx_HAL_Driver/Src"/(s+".c") for s in HAL_NAMES]
     if profile == "pcb_v2" and not boot:
@@ -45,7 +46,7 @@ def build(keil, profile, destination=None, address=0x08000000, limit=0x100000, b
                 "--split_sections", "-g", "-DUSE_HAL_DRIVER", "-DSTM32F407xx",
                 "-DROBOT_WIRING_PROFILE="+str(profile_number)]
         if profile == "pcb_v2" and not boot:
-            args += ["-DTREE_F407_UVC=1"]
+            args += ["-DTREE_F407_UVC=1",f"-DROBOT_WHEEL_MODE={wheel_mode}"]
         if address!=0x08000000:
             args += [f"-DTREE_STM32_SLOT=0x{address:08x}u"]
         for inc in includes:
@@ -70,7 +71,7 @@ def build(keil, profile, destination=None, address=0x08000000, limit=0x100000, b
     run([tools/"fromelf.exe", "--text", "-z", axf])
     (out/"wiring_profile.json").write_text(json.dumps({"profile":profile,
         "pinmaps_sha256":hashlib.sha256(profiles.read_bytes()).hexdigest(),
-        "pins":pinmaps["profiles"][profile],"device_flashed":False},indent=2),encoding="utf-8")
+        "pins":pinmaps["profiles"][profile],"wheel_mode":wheel_mode,"device_flashed":False},indent=2),encoding="utf-8")
     print("Built:", out/"remote_control.hex")
 
 if __name__ == "__main__":

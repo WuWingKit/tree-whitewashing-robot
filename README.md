@@ -2,7 +2,7 @@
 
 侧置环抱式树木涂白机器人项目。STM32F407 负责底盘、上装、三路 ToF 和 USB 相机采集，ESP32-S3 负责 Wi-Fi、车载网页和板间通信。
 
-**当前云端版本 `0.7.12-v42-servo-cam2`**，适用 V4.2 四层板（`pcb_v2`）。支持云端遥控、实时画面及 ESP32 和 STM32 的云端 OTA，并保留车载热点。两只相机经 STM32 USB2 集线器接入，网页可切换一路实时预览，预览默认修正红蓝通道。
+**当前实车固件 `0.7.19-v42-spray-autonomous`**，适用 V4.2 四层板（`pcb_v2`）。支持云端遥控、实时画面及 ESP32 和 STM32 的云端 OTA，并保留车载热点。两只相机经 STM32 USB2 集线器接入，网页可切换一路实时预览，预览默认修正红蓝通道。
 
 ## 实车联调状态
 
@@ -11,7 +11,8 @@
 | 两路摄像头 | 可用，可逐路切换出图。现有相机在该接法下原生为 160×120 MJPEG。 |
 | 水泵、搅拌装置 | 可用，网页可分别开关。 |
 | 小车行驶 | 可用，网页遥控底盘。 |
-| 舵机、HU108 滑台 | 有点动测试入口，未做实车测试。 |
+| 舵机、HU108 滑台与喷涂台架 | 实车已升级独立喷涂版并完成现场试用。 |
+| 四轮编码器速度闭环 | 已提供测速版和 PID 调试版。实车台架测试使用默认开环版本。 |
 
 现场结果及版本验证见[联调记录](firmware/remote_control/PERIPHERAL_DIAGNOSIS_20261130.md)。
 
@@ -20,6 +21,8 @@
 |任务|入口|
 |---|---|
 |云端控制与 ESP32、STM32 固件升级|[云端控制台](https://robot.qianban.cloud/) · [OTA 使用指南](cloud/OTA_GUIDE.md)|
+|喷涂台架与离线执行|[本机台架说明](software/spray_bench/README.md)|
+|编码器接线与速度 PID|[MD04 与 V4.2 反馈线](firmware/remote_control/WIRING.md#5-md04-编码器接口与速度闭环)|
 |V4.2 接线、烧录与 Hub 相机测试|[当前联调说明](firmware/remote_control/PERIPHERAL_DIAGNOSIS_20261130.md)|
 |STM32源码|[main.c](firmware/remote_control/stm32/App/main.c)、[TOF驱动](firmware/remote_control/stm32/App/tof.c)|
 |ESP32源码和网页|[RemoteControl](firmware/remote_control/esp32/RemoteControl/)、[ESP-IDF构建入口](firmware/remote_control/esp32/idf/)|
@@ -31,7 +34,8 @@
 
 ## 已实现的联调功能
 
-- 四驱差速底盘网页开环遥控，保留启用会话、停止、超时停车和OTA维护锁。
+- 四驱差速底盘默认开环遥控，保留启用会话、超时停车和 OTA 维护锁。编码器测速与每轮 PID 可选构建。
+- 喷涂台架支持长按校准。STM32 保存行程和环臂开合位置，并独立执行单次循环。操控网页通过热点发启动或停止指令。
 - 搅拌器CH1=PA4、水泵CH2=PG12，网页独立开关，**高电平通电、低电平关闭**；STM32返回GPIO输出指令状态。CH3/4预留，固定关闭。
 - 三只TOF050C/VL6180X分别使用独立软件I²C：PC0/PC1、PD11/PD12、PC4/PC5；错误与过期读数单独标记。
 - 两只 `0C45:6367` 相机经 Hub 接 STM32 USB2（PA11/PA12），STM32 经 SPI 将 MJPEG 帧送到 ESP32-S3。
@@ -50,13 +54,15 @@ flowchart LR
   STM -->|PA4 / PG12| POWER[上层电源板信号转接] --> IRF[外置IRF540模块] --> LOAD[搅拌电机 / 水泵]
 ```
 
-网页热点：`TreeRobotTest`，测试密码`TreeTest2026`。控制页`http://192.168.4.1/`，相机/测距页`/sensors`，升级页`/update`。设备独立OTA密码由本地构建配置生成，不在仓库中。切换窗口会使控制页停止并锁定。
+网页热点：`TreeRobotTest`，测试密码`TreeTest2026`。控制页`http://192.168.4.1/`，相机/测距页`/sensors`，升级页`/update`。设备独立OTA密码由本地构建配置生成，不在仓库中。底盘遥控页切换窗口会停止并锁定。台架自动周期按 STM32 的本地状态执行，切换窗口时仍会继续。
 
 ## 构建与验证
 
 ```powershell
 python firmware/board_profiles/generate.py --check
 python firmware/remote_control/tools/test_core.py
+python firmware/remote_control/tools/test_core.py --suite spray
+python firmware/remote_control/tools/test_core.py --suite wheel
 node firmware/remote_control/tests/test_web.mjs
 python firmware/remote_control/tools/build_stm32_iap.py
 python firmware/remote_control/tools/build_integrated.py --profile pcb_v2 --camera-topology stm32-hub
@@ -74,7 +80,7 @@ firmware/                 两端程序、网页、公共协议、测试与构建
 hardware/pcb/             当前V4.2原生工程、生产文件、BOM与预览
 hardware/mechanical/      当前机械交付的整理副本
 docs/                    需求、电气、控制、感知、采购与设计工具说明
-software/                后续上位机规划
+software/                本机喷涂台架和上位机规划
 reports/                 已公开的阶段汇报索引
 ```
 

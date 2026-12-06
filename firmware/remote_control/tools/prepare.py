@@ -101,7 +101,7 @@ def prepare(materials, usb_host_archive=None):
     groups = target.find("Groups")
     groups.clear()
     source_groups = {
-        "Application": ["App/main.c", "App/tof.c", "../common/rc_protocol.c", "../common/rc_control.c"],
+        "Application": ["App/main.c", "App/tof.c", "../common/rc_protocol.c", "../common/rc_control.c", "../common/rc_spray_bench.c", "../common/rc_wheel_pid.c", "App/wheel_encoder.c"],
         "ST CMSIS": [".vendor/CORE/startup_stm32f407xx.s", ".vendor/USER/system_stm32f4xx.c"],
         "ST HAL": [".vendor/HALLIB/STM32F4xx_HAL_Driver/Src/"+s+".c" for s in HAL_NAMES],
     }

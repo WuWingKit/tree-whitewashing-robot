@@ -20,5 +20,16 @@
 #endif
 /* To test one channel at a time: 0x01, 0x02, 0x04, 0x08; all four: 0x0f. */
 #define MOTOR_ENABLE_MASK 0x0f
+/* Default build keeps the capture pins idle until the feedback harness is fitted.
+ * 1 = measure only, 2 = speed PID. Signs and full scale are commissioning values. */
+#ifndef ROBOT_WHEEL_MODE
+#define ROBOT_WHEEL_MODE 0
+#endif
+#ifndef ROBOT_ENCODER_SIGN
+#define ROBOT_ENCODER_SIGN {-1,-1,1,1}
+#endif
+#ifndef ROBOT_WHEEL_FULL_SCALE_CPS
+#define ROBOT_WHEEL_FULL_SCALE_CPS 1200
+#endif
 #define PWM_PERIOD 8399u /* 168 MHz / 8400 = 20 kHz, prescaler 0 */
 #endif

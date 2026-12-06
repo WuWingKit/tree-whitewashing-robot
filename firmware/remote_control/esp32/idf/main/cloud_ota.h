@@ -166,7 +166,7 @@ void cloudOtaTick(uint32_t now) {
     OtaJob offer{};
     if(!otaFromCloud && otaOffers && xQueueReceive(otaOffers,&offer,0)==pdTRUE &&
        strcmp(offer.id,finishedOta) && fresh(now,offer.received,1500) &&
-       authorized && !otaLocked && !token && !applied.grant) {
+       authorized && !otaLocked && !token && !applied.grant && !sprayMaintenanceBlocked()) {
         maintenanceJob=offer;
         otaFromCloud=otaLocked=true;otaPreparedAt=now;
         stopAll();sensorBeginMaintenance();

@@ -59,6 +59,9 @@ static uint32_t lastServoReport=0;
 static bool seenServoReport=false;
 static bool seenTest=false,testPending=false;
 static uint32_t actuatorRequests=0,actuatorForwards=0;
+static int16_t wheelSpeed[4]={};
+static uint32_t wheelSpeedAt[2]={},wheelModeAt=0;
+static uint8_t wheelMode=0,wheelFault=0;
 static const char *lastControlStop="none";
 static void receiveSTM();
 #ifdef TREE_CAMERA_STM32_HUB
@@ -84,7 +87,10 @@ static uint16_t sendFrame(uint8_t type,int16_t l=0,int16_t r=0) {
   writeFrame(rc_frame_t{type,++txSeq,l,r});
   return txSeq;
 }
+static void sprayCancelLease();
+static bool sprayMaintenanceBlocked();
 static void stopAll() {
+  sprayCancelLease();
 #ifdef TREE_CAMERA_STM32_HUB
   cloudCancelGrant();
 #endif
@@ -117,6 +123,7 @@ static bool webLeaseExpired(uint32_t now, bool motionRequested);
 #include "ota_support.h"
 #include "sensor_support.h"
 #include "upper_support.h"
+#include "spray_support.h"
 static bool webLeaseExpired(uint32_t now, bool motionRequested) {
   // Only a verified neutral interval can use the longer lease. A new
   // movement request always requires a recent heartbeat.
@@ -125,6 +132,7 @@ static bool webLeaseExpired(uint32_t now, bool motionRequested) {
   return (uint32_t)(now-lastPC)>=(moving?PC_LEASE_MS:PC_IDLE_LEASE_MS);
 }
 static void handleArm() {
+  if(sprayOwnsControl()) {reply(409,"{\"error\":\"喷涂台架已锁定底盘操控\"}");return;}
   if(otaLocked) {reply(423,"{\"error\":\"firmware maintenance lock\"}");return;}
 #ifdef TREE_CAMERA_STM32_HUB
   if(cloudControlActive()) {reply(409,"{\"error\":\"云端正在操控，请先在云端停止并锁定。\"}");return;}
@@ -164,13 +172,24 @@ static void handleDrive() {
   sendUpper();
   replyControlAck(200);
 }
+static String wheelStatusJSON() {
+  const uint32_t now=millis();
+  const uint8_t mode=(uint32_t)(now-wheelModeAt)<500u?wheelMode:0;
+  String body=String("{\"mode\":")+String(mode)+",\"fault_mask\":"+String(mode?wheelFault:0)+",\"cps\":[";
+  for(unsigned i=0;i<4;++i) {
+    if(i) body+=",";
+    if(mode && (uint32_t)(now-wheelSpeedAt[i/2u])<500u) body+=String(wheelSpeed[i]);
+    else body+="null";
+  }
+  return body+"]}";
+}
 static String controlStatusJSON() {
   return String("{\"online\":")+(mcuLive()?"true":"false")+
     ",\"armed\":"+(mcuArmed && !awaitingArm?"true":"false")+",\"estop\":"+(mcuEstop?"true":"false")+
     ",\"owner\":"+(token?"true":"false")+",\"left\":"+String(mcuLeft)+
     ",\"right\":"+String(mcuRight)+",\"drive_max_duty\":"+String(driveLimit())+",\"version\":\""+FW_VERSION+
     "\",\"maintenance\":"+(otaLocked?"true":"false")+",\"uart_bytes\":"+String(uartBytes)+
-    ",\"uart_frames\":"+String(uartFrames)+",\"upper\":"+upperJSON()+",\"actuator_test\":"+testJSON()+",\"tof\":"+sensorRangeJSON()+"}";
+    ",\"uart_frames\":"+String(uartFrames)+",\"upper\":"+upperJSON()+",\"actuator_test\":"+testJSON()+",\"tof\":"+sensorRangeJSON()+",\"encoders\":"+wheelStatusJSON()+"}";
 }
 static void replyControlAck(int code, const char *actuatorError) {
   // HTTP acknowledgement covers forwarding only. Status reflects the latest STM32 report.
@@ -195,9 +214,12 @@ void setup() {
   /* Any AP client may stop; stopping never requires an ownership token. */
   server.on("/api/stop",HTTP_POST,[](){
     if(token) lastControlStop="browser_stop";
+    sprayOperatorStop();
     stopAll();reply(200,"{\"stopped\":true}");
   });
   server.on("/api/status",HTTP_GET,[](){reply(200,controlStatusJSON());});
+  server.on("/api/spray",HTTP_GET,[](){reply(200,sprayJSON());});
+  server.on("/api/spray",HTTP_POST,sprayRequest);
   otaRoutes();
   sensorsStart();sensorRoutes();
   server.onNotFound([](){reply(404,"{\"error\":\"not found\"}");});
@@ -215,6 +237,15 @@ static void receiveSTM() {
     if(!rc_feed(&parser,byte,&f)) continue;
     uartFrames++;
     sensorReceive(f);
+    spraySnapshot(f);
+    if(f.type==RC_STATUS_ENCODER_12 || f.type==RC_STATUS_ENCODER_34) {
+      const unsigned pair=(unsigned)(f.type-RC_STATUS_ENCODER_12);
+      wheelSpeed[pair*2u]=f.left;wheelSpeed[pair*2u+1]=f.right;wheelSpeedAt[pair]=millis();
+    }
+    if(f.type==RC_STATUS_ENCODER_MODE && f.left>=RC_WHEEL_OFF && f.left<=RC_WHEEL_CLOSED_LOOP &&
+       f.right>=0 && f.right<=15) {
+      wheelMode=(uint8_t)f.left;wheelFault=(uint8_t)f.right;wheelModeAt=millis();
+    }
 #ifdef TREE_CAMERA_STM32_HUB
     if(f.type==STM32_IAP_STATUS && (f.left==1 || f.left==2) && (f.right>>8)==STM32_OTA_VERSION) {
       mcuIapSlot=(uint8_t)f.left;mcuIapAt=millis();
@@ -272,13 +303,15 @@ void loop() {
   }
   if((uint32_t)(now-lastRelay)>=50u) {
     lastRelay=now;
-    if(token && !awaitingArm) {sendFrame(RC_DRIVE,leftDuty,rightDuty);sendUpper();}
-    else if(!token) {
+    if(!sprayRelay(now)) {
+      if(token && !awaitingArm) {sendFrame(RC_DRIVE,leftDuty,rightDuty);sendUpper();}
+      else if(!token) {
 #ifdef TREE_CAMERA_STM32_HUB
       if(!cloudRelay()) sendFrame(RC_STOP);
 #else
       sendFrame(RC_STOP);
 #endif
+      }
     }
   }
   static uint32_t maxHttpMs=0;
