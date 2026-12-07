@@ -29,3 +29,6 @@
 *.STP -text -diff
 *.stp -text -diff
 firmware/board_profiles/pinmaps.json -text
+
+# Keep the pinned upstream header verbatim, including its blank-line spaces.
+firmware/remote_control/esp32/idf/main/third_party/jpge/jpge.h whitespace=-blank-at-eol

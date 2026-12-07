@@ -1,0 +1,54 @@
+{
+  "date": "2026-12-07",
+  "source_base": "8aa266fdc64589210f987dad6fbd541baf484c0e",
+  "version": "0.7.27-vision-observer",
+  "profile": "pcb_v2",
+  "camera_topology": "stm32-hub",
+  "scope": "color segmentation, visible outline/bbox/centers, horizontal centering observations only",
+  "firmware_build": {
+    "result": "passed",
+    "esp_idf": "5.4.2",
+    "arduino": "3.2.1",
+    "application_size_bytes": 1255216,
+    "application_partition_bytes": 1310720
+  },
+  "native_c_suites": {
+    "core": "passed",
+    "ota": "passed",
+    "camera": "passed",
+    "spray": "passed",
+    "brown": "passed",
+    "visual-center": "passed"
+  },
+  "jpeg_encoder_roundtrip": "passed",
+  "real_image_regression": {
+    "sample_block": "passed",
+    "hand_negative_frames": 12,
+    "hand_false_positives": 0,
+    "fixtures_published": false,
+    "fixture_policy": "Private images stay under ignored output; tests without fixtures report not provided."
+  },
+  "integration_scope_checks": {
+    "motor_relay_unchanged": true,
+    "command_polling_unchanged": true,
+    "grant_cancellation_unchanged": true,
+    "no_automatic_controller_in_cloud": true,
+    "read_only_visual_flags": true,
+    "unchanged:firmware/remote_control/esp32/RemoteControl/RemoteControl.ino": true,
+    "unchanged:firmware/remote_control/common/rc_protocol.h": true,
+    "unchanged:firmware/remote_control/common/rc_control.c": true,
+    "unchanged:cloud/robot_server.py": true,
+    "no_actuator_calls_in_new_vision": true,
+    "third_party_hashes_match": true
+  },
+  "elf_contains_geometry": true,
+  "elf_contains_automatic_alignment_controller": false,
+  "device_flashed_during_publication": false,
+  "server_deployed": false,
+  "limits": [
+    "Sample-calibrated HSV baseline; not a trained trunk detector.",
+    "Pale/overexposed targets can be missed; finite skin/background samples do not prove general rejection.",
+    "Image observations do not certify physical motor stopping or spray coverage.",
+    "Main source publication does not update the existing vehicle firmware."
+  ]
+}

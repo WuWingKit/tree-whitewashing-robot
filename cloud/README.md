@@ -50,3 +50,56 @@ ESP32 在 HTTPS 下载后核对 SHA-256，STM32 核对备用槽入口及 CRC32�
     curl --fail-with-body --unix-socket /run/tree-robot-cloud/ota.sock http://localhost/api/v1/operator/ota
 
 本目录的 `robot_server.py` 与 `reports/云端联调设计` 是配套服务器版本。部署时同时更新两处，保留原 HTTPS、登录和设备令牌。运行 `python -m unittest cloud.test_robot_server -v` 验证接口。
+
+## 色块识别、打框与横向中心观测
+
+main 的 `0.7.27-vision-observer` 只包含视觉观测：识别棕色色块、选定主体、绘制可见轮廓和外接框、计算目标中心、判断是否达到画面横向中点。本轮不合入本地自动前后纠偏控制器；`centered` 仅为状态，不向底盘或执行器发送命令。原有两路相机选择、手动遥控、台架与双板OTA接口保持原有语义。
+
+### 数据路径和画面标记
+
+STM32 USB相机 → SPI完整JPEG → ESP32独立视觉任务 → 带标记JPEG缓存 → 原服务器/控制台。视觉任务不等待云端上传完成；原网页直接显示处理后的图片，无需部署服务器前端。JPEG解码/编码或内存异常时保留原图并更新错误计数。当前热点原始相机接口未接入这层叠加。
+
+- 绿色外接框：选定目标的横向定位证据可用；洋红外接框：横向定位不确定。
+- 轮廓独立表示当前可见区域的边界证据。全轮廓不完整时可以仍有可用的横向中心，不强求四边全部入镜。
+- 白色十字：可见目标外接框中心；洋红点：掩膜质心。它们是不同的量。
+- 相机2的竖虚线：画面横向中点；连续满足对中条件时该线变绿。
+
+### 色域与区域选择
+
+参数在 [`brown_profile.h`](../firmware/remote_control/common/brown_profile.h)，标定标识为 `sample-block-20261207-v4`。采用OpenCV格式的保守种子色域 H=13–28、S=20–90、V≥85，最小种子区域占画面3%；以主体平均色相/饱和度的容差恢复相连的较暗部分（V≥50）。两个面积相近的候选会标记歧义，不把所有棕色区域合成一个框。主体内部处理去除细小连接分支，仅恢复原本观察到的像素；只填补小型封闭纹理孔洞，不假设大面积遮挡区域已恢复。
+
+这是样块颜色基线，未训练树干类别模型。浅色或过曝目标可能被过滤，肤色、木材及相近背景仍可能误检。最近一次浅色纸箱漏检的实验调参未合入本版，不能把有限样本通过解释为所有光照下可靠。
+
+### 横向中心判定
+
+对中只对作业相机2计算，方向按原控制台默认旋转180度后的画面报告。计算的是目标外接框横向中心与 `图宽/2` 的差，图像缩放时使用随状态报告的尺寸，不能直接使用浏览器显示尺寸。处理尺寸最大320×240；当前两只相机实测为160×120。
+
+默认中心带为图宽的±3%，连续3张可靠的新帧位于带内才报告 `centered=true`。图像年龄上限350ms，基于ESP32收到完整SPI帧的时间，不是浏览器收到图片的时刻，也不是相机硬件曝光时间戳。重复帧、乱序帧、目标丢失、切换相机或不可靠定位会中断确认。
+
+上下出画不阻止横向定位。左右只有一侧出画且另一侧有边界证据时，完整物体的横向中心未知，但其相对画面中点的方向可以确定：报告 `visible_estimate` 和方向线索，不累计对中完成。两侧都出画或证据不足则报告未知。没有把隐藏物体的完整中心伪装成已观测结果。
+
+| 字段 | 含义 |
+| --- | --- |
+| `brown_detection.bbox` / `bbox_center` | 未经网页旋转的处理图像坐标；仅对应可见分割区域 |
+| `mask_centroid` | 同坐标系的掩膜质心 |
+| `horizontal_reliable` / `outline_reliable` | 横向定位与全可见轮廓的独立可靠性 |
+| `clipped_horizontal` / `clipped_vertical` | 左右或上下存在出画迹象 |
+| `visual_center.horizontal_error_px` | 旋转180度后画面的横向偏差，左负右正；估计模式不代表真实完整中心 |
+| `center_kind` | `horizontal_bbox`、`visible_estimate` 或 `unavailable` |
+| `true_center_known` | 算法是否能根据左右边界给出横向中心，不代表物体类别或隐藏几何已验证 |
+| `direction_only` / `direction_sign` | 只有方向线索时为true；方向按显示画面左负右正，不是电机指令 |
+| `fresh` / `sample_age_ms` | 当前观测是否有效及SPI完整帧年龄 |
+| `streak` / `centered` | 新帧连续确认数及对中结果 |
+| `observation_only` / `motion_enabled` | 本版固定为true / false；识别结果不接管运动 |
+
+### 验证与已知限制
+
+公共测试覆盖色域、红蓝通道修正、选定主体、噪声/歧义、上下及左右出画、中心容差、重复/旧帧、新帧确认、实际JPEG编码与回读。本地保留的12张手部负样本回归未检出目标；方块与手同框的有限实拍可输出主体框。现场仍观察到过曝/浅色漏检，以及一次ESP32 OTA后SPI相机数据未恢复、STM32复位后恢复的情况。不能宣称所有肤色、真实树干、完整覆盖率或自动停车精度已验证。
+
+```powershell
+python firmware/remote_control/tools/test_core.py --suite brown
+python firmware/remote_control/tools/test_core.py --suite visual-center
+python firmware/remote_control/tools/test_brown_codec.py
+```
+
+JPEG测试需要Windows MSVC、OpenCV及NumPy。实拍夹具和照片不上传；本地没有 `output/marker-test/` 下的夹具时，实拍用例标记为未提供，不计为通过。设备账号、令牌、Wi-Fi私有配置、OTA密码、带设备配置的BIN和构建目录均留在本地。

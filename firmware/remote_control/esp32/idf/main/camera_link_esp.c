@@ -242,15 +242,22 @@ esp_err_t camera_spi_jpeg(httpd_req_t *req, unsigned slot)
     return e;
 }
 
-size_t camera_spi_copy(unsigned slot, uint8_t *bytes, size_t capacity, uint32_t *sequence)
+size_t camera_spi_copy_with_age(unsigned slot, uint8_t *bytes, size_t capacity, uint32_t *sequence, uint32_t *age_ms)
 {
+    if (age_ms) *age_ms=UINT32_MAX;
     if (slot>=2 || !bytes || !sequence) return 0;
     xSemaphoreTake(lock, portMAX_DELAY);
-    size_t len=enabled && selected_slot==slot && now_ms()-frame_ms<=SPI_FRESH_MS && frame_len<=capacity ? frame_len : 0;
+    const int64_t age=now_ms()-frame_ms;
+    size_t len=enabled && selected_slot==slot && age>=0 && age<=SPI_FRESH_MS && frame_len<=capacity ? frame_len : 0;
     if (len) {
         memcpy(bytes, completed, len);
         *sequence=frames[slot];
+        if (age_ms) *age_ms=(uint32_t)age;
     }
     xSemaphoreGive(lock);
     return len;
+}
+size_t camera_spi_copy(unsigned slot, uint8_t *bytes, size_t capacity, uint32_t *sequence)
+{
+    return camera_spi_copy_with_age(slot,bytes,capacity,sequence,NULL);
 }

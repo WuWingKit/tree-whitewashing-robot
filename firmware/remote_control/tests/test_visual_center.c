@@ -1,0 +1,42 @@
+#include "rc_visual_center.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+static brown_result_t target(unsigned x,unsigned width) {
+    brown_result_t r;memset(&r,0,sizeof r);r.count=1;
+    r.boxes[0].x=(uint16_t)x;r.boxes[0].y=30;r.boxes[0].w=(uint16_t)width;r.boxes[0].h=60;r.boxes[0].reliable=true;r.boxes[0].horizontal_reliable=true;return r;
+}
+int main(void) {
+    rc_visual_center_t s={0};brown_result_t r=target(60,40);unsigned i;
+    for(i=1;i<=3;i++){rc_visual_center_observe(&s,&r,160,120,2,i,100*i);assert(rc_visual_centered(&s,100*i)==(i==3));}
+    assert(s.error_permille==0);assert(rc_visual_centered(&s,649));assert(!rc_visual_centered(&s,650));
+    rc_visual_center_observe(&s,&r,160,120,2,3,640);assert(!rc_visual_centered(&s,650));
+    rc_visual_center_observe(&s,&r,160,120,2,4,700);assert(s.streak==1);
+    rc_visual_center_observe(&s,&r,160,120,2,4,701);assert(s.streak==1);
+    r=target(64,40);rc_visual_center_observe(&s,&r,160,120,2,5,750);assert(s.streak==2 && s.error_permille==-25);
+    r=target(65,40);rc_visual_center_observe(&s,&r,160,120,2,6,800);assert(s.streak==0); /* 5px > 4.8px band. */
+    r=target(60,40);for(i=7;i<=9;i++)rc_visual_center_observe(&s,&r,160,120,2,i,800+30*i);
+    assert(rc_visual_centered(&s,1100));
+    r.boxes[0].horizontal_reliable=false;rc_visual_center_observe(&s,&r,160,120,2,10,1120);assert(!rc_visual_centered(&s,1120));
+    r=target(60,40);r.ambiguous=true;rc_visual_center_observe(&s,&r,160,120,2,11,1150);assert(!s.valid);
+    r=target(60,40);rc_visual_center_observe(&s,&r,160,120,1,12,1200);assert(!s.valid && !s.seen);
+    rc_visual_center_observe(&s,&r,160,120,2,20,1300);
+    rc_visual_center_observe(&s,&r,160,120,2,19,1310);assert(!s.valid); /* Old frame is not a new confirmation. */
+    memset(&s,0,sizeof s);r=target(120,80);
+    for(i=1;i<=3;i++)rc_visual_center_observe(&s,&r,320,240,2,i,i*100);
+    assert(rc_visual_centered(&s,300));
+    r.count=0;rc_visual_center_observe(&s,&r,320,240,2,4,400);assert(!s.valid && !s.streak);
+    memset(&s,0,sizeof s);r=target(60,40);r.boxes[0].y=0;r.boxes[0].h=120;
+    r.boxes[0].reliable=false;r.boxes[0].clipped=true;r.boxes[0].clipped_vertical=true;r.boxes[0].incomplete=BROWN_INCOMPLETE_EDGE;
+    for(i=1;i<=3;i++)rc_visual_center_observe(&s,&r,160,120,2,i,100*i);
+    assert(rc_visual_centered(&s,300)); /* Top/bottom need not be visible. */
+    r.boxes[0].clipped_horizontal=true;rc_visual_center_observe(&s,&r,160,120,2,4,400);assert(!s.valid);
+    memset(&s,0,sizeof s);r=target(0,40);r.boxes[0].horizontal_reliable=false;r.boxes[0].right_support=1000;
+    rc_visual_center_observe(&s,&r,160,120,2,1,100);assert(s.valid && !s.exact && s.direction_only && s.direction_sign==1 && !rc_visual_centered(&s,100));
+    r=target(120,40);r.boxes[0].horizontal_reliable=false;r.boxes[0].left_support=1000;
+    rc_visual_center_observe(&s,&r,160,120,2,2,200);assert(s.valid && s.direction_only && s.direction_sign==-1);
+    r=target(0,160);r.boxes[0].horizontal_reliable=false;r.boxes[0].left_support=r.boxes[0].right_support=1000;
+    rc_visual_center_observe(&s,&r,160,120,2,3,300);assert(!s.valid && !rc_visual_centered(&s,300));
+    puts("PASS visual center: normalized geometry, fresh frames, duplicates, stale data, reliability and camera role");
+    return 0;
+}

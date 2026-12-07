@@ -1,0 +1,17 @@
+{
+  "repository": "https://github.com/espressif/esp32-camera",
+  "commit": "823cf9d4056e47a926a095d9f7a3a250a9ee99cd",
+  "license": "Public domain (Rich Geldreich); preserve source notices",
+  "files": [
+    {
+      "path": "conversions/jpge.cpp",
+      "sha256": "7f0db9452325e66931a6f95dec9a91e0a3d34c6ddbc4d3cddd67eff2f3eff29c",
+      "bytes": 29240
+    },
+    {
+      "path": "conversions/private_include/jpge.h",
+      "sha256": "faa5f2b820586f8e1ed10ade58ac8aa343406a84815da4622a6f0e7c631b8e1b",
+      "bytes": 5403
+    }
+  ]
+}

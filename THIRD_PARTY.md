@@ -8,6 +8,10 @@
 
 本仓库尚未选择项目开源许可证。第三方资料不适用项目未来可能采用的许可证，后续发布原始CAD或代码前应单独确认授权范围。
 
+## JPEG编码器（2026-12-07）
+
+`firmware/remote_control/esp32/idf/main/third_party/jpge/` 的 `jpge.cpp` 与 `jpge.h` 来自 [Espressif esp32-camera](https://github.com/espressif/esp32-camera/tree/823cf9d4056e47a926a095d9f7a3a250a9ee99cd/conversions)，固定提交 `823cf9d4056e47a926a095d9f7a3a250a9ee99cd`。原作者 Rich Geldreich 将其置于Public Domain；原文件中的作者与授权说明完整保留。文件来源、大小和SHA-256见同目录 `SOURCE.json`。此第三方代码的条款独立于本项目尚未指定的许可证。
+
 ## 2026-11-21 自建工程公开范围
 
 hardware/mechanical新增的是本项目自行建模的装配/打印交付副本；模块、紧固件和检具参考模型用于工程定位，不代表实物器件制造资料。hardware/pcb包含自建载板与其嵌入EDA库引用，商城器件/字体等仍按原权利人的条款使用，未打包厂商完整资料库。

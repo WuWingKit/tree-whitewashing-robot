@@ -19,6 +19,8 @@ report_parts/
 *.pem
 *.key
 __pycache__/
+/firmware/remote_control/esp32/ota_access.json
+/firmware/remote_control/esp32/RemoteControl/ota_config.h
 .vscode/
 .idea/
 .DS_Store

@@ -9,6 +9,8 @@
 #include "hotspot_internet.h"
 extern "C" {
 #include "camera_link_esp.h"
+#include "brown_vision.h"
+#include "src/brown_profile.h"
 }
 
 namespace cloud {
@@ -149,6 +151,35 @@ void captureSnapshot() {
     cJSON *list=cameras_json();
     char *encoded=list?cJSON_PrintUnformatted(list):nullptr;
     report+=encoded?encoded:"[]";
+    brown_vision_stats_t brown{};brown_vision_stats(&brown);
+    report+=",\"brown_detection\":{\"algorithm\":\"brown-hsv-baseline\",\"profile\":\"" BROWN_PROFILE_ID "\",\"observation_only\":true,\"processed\":"+String(brown.processed)+
+      ",\"annotated\":"+String(brown.annotated)+",\"decode_errors\":"+String(brown.decode_errors)+
+      ",\"encode_errors\":"+String(brown.encode_errors)+",\"allocation_errors\":"+String(brown.allocation_errors)+
+      ",\"camera\":"+String(brown.camera)+",\"candidates\":"+String(brown.candidates)+",\"process_ms\":"+String(brown.process_ms)+
+      ",\"frame\":"+String(brown.last_frame)+",\"width\":"+String(brown.width)+",\"height\":"+String(brown.height)+
+      ",\"bbox\":["+String(brown.x)+","+String(brown.y)+","+String(brown.w)+","+String(brown.h)+"]"+
+      ",\"coordinate_frame\":\"raw_jpeg\",\"visible_only\":true,\"bbox_center\":["+String(brown.x+brown.w*.5f,2)+","+String(brown.y+brown.h*.5f,2)+"]"+
+      ",\"mask_centroid\":["+String(brown.centroid_x_q8/256.f,2)+","+String(brown.centroid_y_q8/256.f,2)+"]"+
+      ",\"outline_reliable\":"+(brown.reliable?"true":"false")+",\"ambiguous\":"+(brown.ambiguous?"true":"false")+
+      ",\"incomplete_flags\":"+String(brown.incomplete)+",\"boundary_support_permille\":"+String(brown.boundary_support)+
+      ",\"horizontal_reliable\":"+(brown.horizontal_reliable?String("true"):String("false"))+
+      ",\"horizontal_support_permille\":"+String(brown.horizontal_support)+
+      ",\"clipped_horizontal\":"+(brown.clipped_horizontal?String("true"):String("false"))+
+      ",\"clipped_vertical\":"+(brown.clipped_vertical?String("true"):String("false"))+"}";
+    const uint32_t centerNow=millis();
+    const bool centerFresh=rc_visual_center_fresh(&brown.center,centerNow);
+    report+=",\"visual_center\":{\"working_camera\":2,\"observation_only\":"+(String("true"))+
+      ",\"motion_enabled\":"+(String("false"))+
+      ",\"coordinate_frame\":\"display_rotate180\",\"center_basis\":\"horizontal_bbox\",\"vertical_visibility_required\":false,\"band_permille\":"+String(RC_VISUAL_CENTER_BAND_PERMILLE)+
+      ",\"required_frames\":"+String(RC_VISUAL_CENTER_FRAMES)+",\"streak\":"+String(brown.center.streak)+
+      ",\"fresh\":"+(centerFresh?"true":"false")+",\"centered\":"+(rc_visual_centered(&brown.center,centerNow)?"true":"false")+
+      ",\"true_center_known\":"+(centerFresh && brown.center.exact?String("true"):String("false"))+
+      ",\"direction_only\":"+(centerFresh && brown.center.direction_only?String("true"):String("false"))+
+      ",\"direction_sign\":"+String(centerFresh?brown.center.direction_sign:0)+
+      ",\"center_kind\":\""+String(!centerFresh?"unavailable":brown.center.exact?"horizontal_bbox":"visible_estimate")+"\""+
+      ",\"horizontal_error_permille\":"+(centerFresh?String(brown.center.error_permille):String("null"))+
+      ",\"horizontal_error_px\":"+(centerFresh?String(((int)brown.center.width-2*(int)brown.center.box.x-(int)brown.center.box.w)*.5f,2):String("null"))+
+      ",\"sample_age_ms\":"+(brown.center.seen?String(centerNow-brown.center.at_ms):String("null"))+"}";
     report+="}";
     cJSON_free(encoded);cJSON_Delete(list);
     xSemaphoreTake(snapshotLock,portMAX_DELAY);snapshot=report;xSemaphoreGive(snapshotLock);
@@ -255,7 +286,7 @@ void pushTask(void *) {
             int port=activeCamera.load();
             if (jpeg && port && !fresh(now,lastFrame,160)) {
                 uint32_t id=0;
-                size_t len=camera_spi_copy(port-1,jpeg,maxJpeg,&id);
+                size_t len=brown_vision_copy(port-1,jpeg,maxJpeg,&id);
                 if (len && id!=sentSequence[port-1]) {
                     lastFrame=now;
                     const char *path=port==1?"/api/v1/device/frame/1":"/api/v1/device/frame/2";
@@ -291,6 +322,7 @@ static void cloudStart() {
     do {bootId=esp_random()&0x7fffffffu;} while(!bootId);
     const bool commandsStarted=xTaskCreate(commandTask,"cloud_commands",8192,nullptr,3,nullptr)==pdPASS;
     const bool telemetryStarted=xTaskCreate(pushTask,"cloud_data",8192,nullptr,2,nullptr)==pdPASS;
+    (void)brown_vision_start();
     workersReady=commandsStarted && telemetryStarted;
     authorized=workersReady;
 }
@@ -347,6 +379,7 @@ static void cloudTick(uint32_t now) {
         activeCamera.store(0);
         if (!token) cameras_stop();
     }
+    brown_vision_select(activeCamera.load());
     if (!fresh(now,lastSnapshot,220)) {lastSnapshot=now;captureSnapshot();}
     cloudOtaTick(now);
 }
