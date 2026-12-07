@@ -9,6 +9,10 @@ extern "C" {
 #define RC_VERSION 1u
 #define RC_MAX_DUTY 600 /* PWM permille, MD04 rated-use recommendation */
 #define RC_LEGACY_MAX_DUTY 350
+/* ToF frames carry millimeters. Maximum is the encoding bound, not an optical specification. */
+#define RC_TOF_MM_PER_COUNT 3
+#define RC_TOF_MIN_MM 20
+#define RC_TOF_MAX_REPORTED_MM (255 * RC_TOF_MM_PER_COUNT)
 enum { RC_DRIVE=1, RC_STOP=2, RC_ARM=3, RC_UPPER=4, RC_ACTUATOR=10, RC_SPRAY=0x20,
        RC_STATUS_DISARMED=0x80, RC_STATUS_ARMED=0x81, RC_STATUS_ESTOP=0x82,
        RC_STATUS_UPPER=0x83, RC_STATUS_CAMERA=0x84, RC_STATUS_ACTUATOR=0x85,

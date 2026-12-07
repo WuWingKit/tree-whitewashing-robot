@@ -26,3 +26,9 @@ Written by ladyada for Adafruit Industries.
 @section license License
 BSD license, all text here must be included in any redistribution.
 ```
+
+## 扩展测距
+
+三路 VL6180X 使用 3× 缩放，每个原始计数对应 3 mm。上报距离保持毫米，20 mm 近端过滤和器件状态码继续生效。初始化按各探头的出厂偏移进行换算，并保留 3× 配置下的跨重启偏移。500 mm 的实物测距能力受目标表面和环境光影响，需实测。
+
+[ST VL6180X API Integration Guide](https://www.st.com/resource/en/product_presentation/vl6180x_api_integrationguide.pdf#page=47)

@@ -105,7 +105,7 @@ static void sensor_frame_tests(void) {
     rc_control_init(&c,0);arm(&c,0);
     for(id=0;id<3;id++) {
         in.type=(uint8_t)(0x90u+id);in.seq=65535;
-        in.left=id==0?42:-1;in.right=id==0?0:256;
+        in.left=id==0?501:id==1?117:-1;in.right=id==2?256:0;
         rc_encode(bytes,&in);
         for(i=0;i<RC_FRAME_SIZE;i++) {
             int ready=rc_feed(&parser,bytes[i],&out);
@@ -116,7 +116,7 @@ static void sensor_frame_tests(void) {
         assert(c.armed && !c.output[0] && !c.output[1] && c.last_drive==0);
     }
     rc_control_tick(&c,300);assert(!c.armed);
-    puts("PASS sensors: three IDs, valid/invalid CRC frames, telemetry cannot command motors or refresh drive lease");
+    puts("PASS sensors: three IDs, extended-range and invalid CRC frames, telemetry cannot command motors or refresh drive lease");
 }
 static void upper_tests(void) {
     rc_control_t c;rc_frame_t f;unsigned mask;

@@ -5,15 +5,26 @@
 #include "stm32f4xx_hal.h"
 #include "tof.h"
 #include "robot_pinmap.h"
+#include "rc_protocol.h"
+
+enum {
+ VL6180X_SCALER_3X = 84,
+ REG_RANGE_SCALER_LOW = 0x0097,
+ REG_RANGE_OFFSET = 0x0024, REG_XTALK_VALID_HEIGHT = 0x0021,
+ REG_RANGE_CHECKS = 0x002d
+};
 typedef struct {
  GPIO_TypeDef *port; uint16_t scl,sda;
  uint8_t phase,setting,dirty; uint32_t stamp,reported,poll;
+ uint8_t offset_scaled,offset_cached,range_checks;
  int16_t mm,status; uint16_t seq;
 } sensor_t;
 static sensor_t sensors[3];
 static unsigned active;
 static const uint16_t settings[][2] = {
- {0x0207,0x01},{0x0208,0x01},{0x0096,0x00},{0x0097,0xfd},{0x00e3,0x00},{0x00e4,0x04},{0x00e5,0x02},{0x00e6,0x01},{0x00e7,0x03},{0x00f5,0x02},{0x00d9,0x05},{0x00db,0xce},{0x00dc,0x03},{0x00dd,0xf8},{0x009f,0x00},{0x00a3,0x3c},{0x00b7,0x00},{0x00bb,0x3c},{0x00b2,0x09},{0x00ca,0x09},{0x0198,0x01},{0x01b0,0x17},{0x01ad,0x00},{0x00ff,0x05},{0x0100,0x05},{0x0199,0x05},{0x01a6,0x1b},{0x01ac,0x3e},{0x01a7,0x1f},{0x0030,0x00},{0x0011,0x10},{0x010a,0x30},{0x003f,0x46},{0x0031,0xFF},{0x0041,0x63},{0x002e,0x01},{0x003e,0x31},{0x0014,0x24},{0x001b,0x09},{0x0016,0x00}
+ {0x0207,0x01},{0x0208,0x01},{0x0096,0x00},{REG_RANGE_SCALER_LOW,VL6180X_SCALER_3X},{0x00e3,0x00},{0x00e4,0x04},{0x00e5,0x02},{0x00e6,0x01},{0x00e7,0x03},{0x00f5,0x02},{0x00d9,0x05},{0x00db,0xce},{0x00dc,0x03},{0x00dd,0xf8},{0x009f,0x00},{0x00a3,0x3c},{0x00b7,0x00},{0x00bb,0x3c},{0x00b2,0x09},{0x00ca,0x09},{0x0198,0x01},{0x01b0,0x17},{0x01ad,0x00},{0x00ff,0x05},{0x0100,0x05},{0x0199,0x05},{0x01a6,0x1b},{0x01ac,0x3e},{0x01a7,0x1f},{0x0030,0x00},{0x0011,0x10},{0x010a,0x30},{0x003f,0x46},{0x0031,0xFF},{0x0041,0x63},{0x002e,0x01},{0x003e,0x31},{0x0014,0x24},{0x001b,0x09},
+ {REG_RANGE_OFFSET,0},{REG_XTALK_VALID_HEIGHT,20/RC_TOF_MM_PER_COUNT},
+ {REG_RANGE_CHECKS,0},{0x0016,0x00}
 };
 static void delay_us(unsigned us) {
  uint32_t start=DWT->CYCCNT, cycles=(SystemCoreClock/1000000u)*us;
@@ -73,6 +84,27 @@ void tof_init(void) {
   s->mm=-1;s->status=259;s->dirty=1;s->stamp=HAL_GetTick()-2000u;
  }
 }
+/* Keep a single signed, factory-derived offset per probe across bus retries.
+ * A powered probe can retain its 3x configuration across an STM32 reboot. */
+static int prepare_range_config(sensor_t *s) {
+ uint8_t scaler, offset, checks;
+ if(!read8(s,REG_RANGE_SCALER_LOW,&scaler) ||
+    !read8(s,REG_RANGE_CHECKS,&checks)) return 0;
+ if(scaler!=VL6180X_SCALER_3X || !s->offset_cached) {
+  if(!read8(s,REG_RANGE_OFFSET,&offset)) return 0;
+  if(scaler!=VL6180X_SCALER_3X) {
+   int signed_offset=offset<128u ? offset : (int)offset-256;
+   /* 127 is the scaler used by the chip's 2x mode. */
+   s->offset_scaled=(uint8_t)(signed_offset*(scaler==127u ? 2 : 1)/RC_TOF_MM_PER_COUNT);
+  } else {
+   s->offset_scaled=offset;
+  }
+  s->offset_cached=1;
+ }
+ /* Extended scaling disables only early convergence estimation (bit 0). */
+ s->range_checks=checks & 0xfeu;
+ return 1;
+}
 void tof_tick(uint32_t now) {
  sensor_t *s=&sensors[active];uint8_t value,status;
  if((uint32_t)(now-s->poll)<5u) return;s->poll=now;
@@ -83,10 +115,15 @@ void tof_tick(uint32_t now) {
   sda(s,1);for(i=0;i<9;i++) {low(s);if(!high(s)) break;}stop(s);
   if(!read8(s,0x0000,&value)) {failed(s,now,256);return;}
   if(value!=0xb4) {failed(s,now,258);return;}
+  if(!prepare_range_config(s)) {failed(s,now,256);return;}
   s->setting=0;s->phase=1;return;
  }
  if(s->phase==1) {
-  if(!write8(s,settings[s->setting][0],(uint8_t)settings[s->setting][1])) {failed(s,now,256);return;}
+  uint16_t reg=settings[s->setting][0];
+  uint8_t setting=(uint8_t)settings[s->setting][1];
+  if(reg==REG_RANGE_OFFSET) setting=s->offset_scaled;
+  if(reg==REG_RANGE_CHECKS) setting=s->range_checks;
+  if(!write8(s,reg,setting)) {failed(s,now,256);return;}
   if(++s->setting==sizeof(settings)/sizeof(settings[0])) {s->phase=2;s->stamp=now;}
   return;
  }
@@ -100,7 +137,9 @@ void tof_tick(uint32_t now) {
  if(!(value&4)) {if((uint32_t)(now-s->stamp)>100u) failed(s,now,257);return;}
  if(!read8(s,0x004d,&status)||!read8(s,0x0062,&value)||!write8(s,0x0015,7)) {failed(s,now,256);return;}
  status>>=4;
- result(s,now,status?-1:(value<20?-1:value),status?status:(value<20?260:0));
+ int16_t mm=(int16_t)((unsigned)value*RC_TOF_MM_PER_COUNT);
+ if(!status && mm<RC_TOF_MIN_MM) {result(s,now,-1,260);}
+ else {result(s,now,status?-1:mm,status);}
  s->phase=2;active=(active+1u)%3u;
 }
 int tof_report(uint32_t now,unsigned *index,int16_t *mm,int16_t *status,uint16_t *seq) {
