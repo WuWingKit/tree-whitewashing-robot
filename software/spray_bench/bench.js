@@ -45,7 +45,7 @@ function calibrating() {
     !set("holding") && !has("paused") && !next && !pending && !held && !stopping;
 }
 function render() {
-  renderWheelPID(status.available ? status.encoders : null);
+  renderWheelPID(online ? status.encoders : null);
   const calibration=calibrating();
   const claim=online && set("autonomous") && !token && !status.owner && !pending && !next && !stopping &&
     (idle() || status.state===0 || status.state===9);
@@ -170,7 +170,7 @@ async function poll() {
     render();
   } catch(error) {
     if(at!==generation) return;
-    online=false;status={};release();next=afterEnter=null;
+    online=false;release();next=afterEnter=null;
     if(error.expired) {token=0;pending=null;}
     transient=true;
     tell(active()?"监视连接中断，STM32 可继续执行。需要立即停止时使用现场急停。":
