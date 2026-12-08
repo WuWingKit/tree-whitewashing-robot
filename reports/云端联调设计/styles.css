@@ -72,3 +72,6 @@ h2{font-size:1.12rem}h3{font-size:.94rem}.section-heading{display:flex;justify-c
 .video-details{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px}
 .video-details #camera-rotation{margin:0;padding:4px 8px;font-size:.75rem;white-space:nowrap}
 .video-details #camera-rotation[aria-pressed=true]{background:#e5f0e9}
+
+.sidebar nav .nav-link { display:block; padding:10px 12px; border-radius:8px; color:inherit; text-decoration:none; }
+.sidebar nav .nav-link:hover, .sidebar nav .nav-link:focus-visible { background:rgba(255,255,255,.13); }

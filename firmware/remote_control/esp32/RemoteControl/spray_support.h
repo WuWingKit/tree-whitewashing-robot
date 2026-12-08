@@ -73,18 +73,19 @@ static String sprayJSON() {
       ",\"servo\":"+String(mcuServoTarget)+",\"wheel_left\":"+String(mcuLeft)+
       ",\"wheel_right\":"+String(mcuRight)+"}";
 }
-static void sprayRequest() {
-    if(server.header("X-Tree-Bench")!="1") {reply(403,"{\"error\":\"local bench header required\"}");return;}
-    long op,arg,owner,seq;
-    if(!numberArg("op",RC_SPRAY_ENTER,RC_SPRAY_AUTO_WET,op) ||
-       !numberArg("arg",-3600,3600,arg) ||
-       (op>=RC_SPRAY_HOLD_SLIDE && !sprayAutonomous()) ||
-       (op==RC_SPRAY_JOG_RATE && !sprayResumable())) {
-        reply(400,"{\"error\":\"参数无效或需要升级台架固件\"}");return;
-    }
-    if(otaLocked || !mcuLive() || !sprayLive() || mcuEstop) {
-        reply(503,"{\"error\":\"STM32 台架固件未就绪、正在升级或急停已触发\"}");return;
-    }
+struct SprayReceipt {
+    int code;
+    uint16_t seq;
+    const char *error;
+    bool expired;
+};
+
+static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq) {
+    if((op>=RC_SPRAY_HOLD_SLIDE && !sprayAutonomous()) ||
+       (op==RC_SPRAY_JOG_RATE && !sprayResumable()))
+        return {400,0,"参数无效或需要升级台架固件",false};
+    if(otaLocked || !mcuLive() || !sprayLive() || mcuEstop)
+        return {503,0,"STM32 台架固件未就绪、正在升级或急停已触发",false};
     const uint32_t now=millis();
     if(op==RC_SPRAY_ENTER) {
         const bool resume=sprayResumable() && sprayCalibration();
@@ -93,39 +94,30 @@ static void sprayRequest() {
 #ifdef TREE_CAMERA_STM32_HUB
            || cloudControlActive()
 #endif
-        ) {
-            reply(409,"{\"error\":\"已有操控会话，请等待控制权释放后再试\"}");return;
-        }
+        ) return {409,0,"已有操控会话，请等待控制权释放后再试",false};
         if(!resume) stopAll();
         do {sprayToken=esp_random()&0x7fffffffu;} while(!sprayToken);
         sprayWebAt=now;sprayWebSeq=0;sprayEntering=true;
         sprayEnterSeq=sendFrame(RC_SPRAY,RC_SPRAY_ENTER);
-        reply(202,String("{\"token\":")+String(sprayToken)+",\"seq\":"+String(sprayEnterSeq)+"}");
-        return;
+        return {202,sprayEnterSeq,nullptr,false};
     }
-    if(!numberArg("token",1,2147483647L,owner) || !numberArg("seq",1,2147483647L,seq) ||
-       (uint32_t)owner!=sprayToken || (uint32_t)seq<=sprayWebSeq ||
-       now-sprayWebAt>=sprayLeaseLength()) {
-        reply(409,"{\"error\":\"台架会话已结束\",\"session_expired\":true}");return;
-    }
-    if(sprayEntering || (sprayWaiting && op!=RC_SPRAY_HEARTBEAT && op!=RC_SPRAY_EXIT)) {
-        reply(409,"{\"error\":\"正在等待 STM32 确认前一条指令\"}");return;
-    }
-    sprayWebSeq=(uint32_t)seq;
+    if(!owner || owner!=sprayToken || seq<=sprayWebSeq || now-sprayWebAt>=sprayLeaseLength())
+        return {409,0,"台架会话已结束",true};
+    if(sprayEntering || (sprayWaiting && op!=RC_SPRAY_HEARTBEAT && op!=RC_SPRAY_EXIT))
+        return {409,0,"正在等待 STM32 确认前一条指令",false};
+    sprayWebSeq=seq;
     if(op==RC_SPRAY_HEARTBEAT) {
         if((arg!=0 && arg!=1) || sprayState()==0 || sprayState()==9) {
             sprayCancelLease();
-            reply(409,"{\"error\":\"台架已停止\",\"session_expired\":true}");return;
+            return {409,0,"台架已停止",true};
         }
         sprayWebAt=now;
         if(!arg) sprayHeld=false;
         else if(sprayHeld) sprayHoldAt=now;
-        reply(200,sprayJSON());
-        return;
+        return {200,0,nullptr,false};
     }
-    if(sprayResumable() && op!=RC_SPRAY_EXIT && (sprayFlags&RC_SPRAY_PAUSED)) {
-        reply(409,"{\"error\":\"车端通信正在恢复，请稍后重试\"}");return;
-    }
+    if(sprayResumable() && op!=RC_SPRAY_EXIT && (sprayFlags&RC_SPRAY_PAUSED))
+        return {409,0,"车端通信正在恢复，请稍后重试",false};
     if(op==RC_SPRAY_HOLD_SLIDE || op==RC_SPRAY_HOLD_SERVO) {
         sprayHeld=true;
         sprayHoldAt=now;
@@ -133,8 +125,29 @@ static void sprayRequest() {
     const uint16_t command=sendFrame(RC_SPRAY,(int16_t)op,(int16_t)arg);
     if(op==RC_SPRAY_EXIT) sprayCancelLease();
     else {sprayWaiting=true;sprayPending=command;sprayPendingOp=(uint8_t)op;}
-    reply(202,String("{\"seq\":")+String(command)+"}");
+    return {202,command,nullptr,false};
 }
+
+static void sprayRequest() {
+    if(server.header("X-Tree-Bench")!="1") {reply(403,"{\"error\":\"local bench header required\"}");return;}
+    long op,arg,owner=0,seq=0;
+    if(!numberArg("op",RC_SPRAY_ENTER,RC_SPRAY_AUTO_WET,op) || !numberArg("arg",-3600,3600,arg)) {
+        reply(400,"{\"error\":\"参数无效或需要升级台架固件\"}");return;
+    }
+    if(op!=RC_SPRAY_ENTER &&
+       (!numberArg("token",1,2147483647L,owner) || !numberArg("seq",1,2147483647L,seq))) {
+        reply(409,"{\"error\":\"台架会话已结束\",\"session_expired\":true}");return;
+    }
+    const SprayReceipt receipt=sprayCommand(op,arg,owner,seq);
+    if(receipt.error) {
+        reply(receipt.code,String("{\"error\":\"")+receipt.error+"\""+
+              (receipt.expired?",\"session_expired\":true":"")+"}");
+    } else if(op==RC_SPRAY_HEARTBEAT) reply(200,sprayJSON());
+    else if(op==RC_SPRAY_ENTER)
+        reply(202,String("{\"token\":")+String(sprayToken)+",\"seq\":"+String(receipt.seq)+"}");
+    else reply(202,String("{\"seq\":")+String(receipt.seq)+"}");
+}
+
 static bool sprayRelay(uint32_t now) {
     if(sprayStopPending) {
         if(now-sprayStopAt>=1600u || (sprayLive() && (sprayState()==0 || sprayState()==9)))

@@ -103,3 +103,11 @@ python firmware/remote_control/tools/test_brown_codec.py
 ```
 
 JPEG测试需要Windows MSVC、OpenCV及NumPy。实拍夹具和照片不上传；本地没有 `output/marker-test/` 下的夹具时，实拍用例标记为未提供，不计为通过。设备账号、令牌、Wi-Fi私有配置、OTA密码、带设备配置的BIN和构建目录均留在本地。
+
+## 云端喷涂台架
+
+登录控制台，从侧栏进入「喷涂台架」。服务器部署时将 `software/spray_bench/` 中的 HTML、CSS 和 JavaScript 与 `robot_server.py` 同步，生产环境可通过 `ROBOT_BENCH_WEB_DIR` 指定资源目录。后端使用一个 Gunicorn worker，操作会话及指令保存在内存中。
+
+ESP32 需要支持 `spray_cloud` 的固件，STM32 需要支持独立喷涂台架。运营人员确认底盘动力断开并现场看护后，可标定、确认参考点、运行一次和发送停止。云端长按按有确认的有限步数逐段下发，松开时停止提交新段。热点直连沿用原有长按模式。车端收到单次运行并确认后，由 STM32 独立执行。停机必须等待车端确认，无法联机时在现场停止。台架与远程驾驶及 OTA 互斥。
+
+0.7.28 合并 0.7.27 的车端视觉观测和 3 倍 ToF 配置。仅用作加大量程后的实测基线，裸板编译和量程设定不能代替 PVC 管的距离与重复性验证。

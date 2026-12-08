@@ -11,6 +11,7 @@ PORT = 8765
 ORIGIN = f"http://{LISTEN}:{PORT}"
 VEHICLE = "192.168.4.1"
 PAGE = Path(__file__).with_name("index.html")
+ASSETS = {"/bench.js": "text/javascript; charset=utf-8", "/bench.css": "text/css; charset=utf-8"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -56,6 +57,8 @@ class Handler(BaseHTTPRequestHandler):
             self.error(403, "本地访问地址无效")
         elif self.path == "/":
             self.respond(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+        elif self.path in ASSETS:
+            self.respond(200, PAGE.with_name(self.path[1:]).read_bytes(), ASSETS[self.path])
         elif self.path == "/api/spray":
             self.forward()
         else:

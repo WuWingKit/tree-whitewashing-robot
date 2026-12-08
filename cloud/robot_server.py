@@ -12,7 +12,7 @@ from itertools import count
 from pathlib import Path
 from threading import Lock
 
-from flask import Flask, abort, jsonify, make_response, request, send_from_directory, session
+from flask import Flask, abort, jsonify, make_response, redirect, request, send_from_directory, session
 from werkzeug.security import check_password_hash
 
 LEASE_SECONDS = 0.25
@@ -29,6 +29,14 @@ CLOUD_OTA_MARKER = b'TREE_V42_ESP32_CLOUD_OTA_V1'
 STM32_OTA_MAGIC = b'TRSTM42\0'
 STM32_HEADER = struct.Struct('<8s4I')
 STM32_SLOT_IMAGE_MAX = 0x20000 - 32
+BENCH_LEASE = 2.8
+BENCH_OFFER = 1.1
+BENCH_OPERATIONS = {
+    1: {0}, 2: {0}, 3: {0}, 4: {0, 1}, 5: range(-256, 257),
+    6: {0}, 7: {0}, 8: {-20, -5, 5, 20}, 9: {0}, 10: {0},
+    13: {200, 400, 800, 1200, 1800, 2400, 3600}, 16: {0}, 17: {0},
+    18: range(200, 3601), 19: range(200, 3601),
+}
 ACTUATOR_PROTOCOL = 'zp10s-finite-v1'
 ASSETS = {'styles.css', 'preview.js', 'operator.js', 'live.js', 'robot-v16.png', 'robot-side.png'}
 
@@ -67,12 +75,44 @@ def create_app(settings=None):
     operator = settings['ROBOT_OPERATOR']
     password_hash = settings['ROBOT_PASSWORD_HASH']
     web = Path(settings.get('ROBOT_WEB_DIR', Path(__file__).resolve().parents[1] / 'reports/云端联调设计'))
+    bench_default = web.parent / 'spray_bench' if 'ROBOT_WEB_DIR' in settings else web.parents[1] / 'software/spray_bench'
+    bench_web = Path(settings.get('ROBOT_BENCH_WEB_DIR', bench_default))
     guard = Lock()
     frames, attempts, sessions = {}, {}, {}
     frame_ids = count(1)
     events = deque(maxlen=60)
     telemetry, telemetry_at, lease, last_poll, camera, camera_at = {}, float('-inf'), None, float('-inf'), 1, float('-inf')
     ota = None
+    bench_lease = bench_job = None
+
+    def bench_sample(now):
+        sample = telemetry.get('spray')
+        connected = now - telemetry_at <= DEVICE_FRESH and now - last_poll <= DEVICE_FRESH
+        supported = telemetry.get('spray_cloud') is True and isinstance(sample, dict)
+        if not connected or not supported:
+            return dict(available=False, device_online=connected, supported=supported)
+        return dict(sample, device_online=True, supported=True)
+
+    def expire_bench(now):
+        nonlocal bench_lease, bench_job
+        boot = telemetry.get('boot_id')
+        if bench_lease and (now >= bench_lease['until'] or boot != bench_lease['boot_id'] or
+                            sessions.get(bench_lease['sid'], 0) <= now):
+            bench_lease = None
+        if bench_job and (now >= bench_job['until'] or boot != bench_job['boot_id'] or
+                          (bench_job['op'] != 0 and not bench_lease)):
+            bench_job = None
+
+    def bench_offer(now):
+        expire_bench(now)
+        offer = {}
+        if bench_lease:
+            offer = dict(boot_id=bench_lease['boot_id'], key=bench_lease['key'],
+                         lease_ms=max(0, int((bench_lease['until']-now)*1000)))
+        if bench_job:
+            offer.update(boot_id=bench_job['boot_id'], id=bench_job['id'], op=bench_job['op'],
+                         arg=bench_job['arg'], ttl_ms=max(0, int((bench_job['until']-now)*1000)))
+        return dict(spray=offer) if offer else {}
 
     def record(text, kind='info'):
         events.appendleft([time.strftime('%H:%M:%S'), text, kind])
@@ -123,6 +163,9 @@ def create_app(settings=None):
         return control_blocker(now) is None
 
     def control_blocker(now):
+        expire_bench(now)
+        if bench_lease or bench_job or (now - telemetry_at <= DEVICE_FRESH and telemetry.get('spray_remote') is True):
+            return 'lan_control'
         if ota and now < ota['until']:
             return 'ota_active'
         if now - last_poll > DEVICE_FRESH:
@@ -160,11 +203,13 @@ def create_app(settings=None):
         return LEGACY_DRIVE_MAX_DUTY
 
     def ota_state(now):
+        expire_bench(now)
         enabled = (now - telemetry_at <= DEVICE_FRESH and telemetry.get('cloud_ota') is True
                    and telemetry.get('stm32_online') is True and telemetry.get('local_enable') is True
                    and telemetry.get('armed') is False and telemetry.get('estop') is False
                    and telemetry.get('lan_control') is not True
-                   and now - last_poll <= DEVICE_FRESH and not lease)
+                   and now - last_poll <= DEVICE_FRESH and not lease and not bench_lease and not bench_job
+                   and telemetry.get('spray_remote') is not True)
         phase = 'idle' if ota is None else 'expired' if now >= ota['until'] and ota['phase'] in ('queued', 'writing', 'rebooting') else ota['phase']
         can_upload = enabled and not (ota and now < ota['until'])
         stm32 = telemetry.get('stm32_ota') is True and now - telemetry_at <= DEVICE_FRESH
@@ -200,6 +245,8 @@ def create_app(settings=None):
     @app.errorhandler(413)
     @app.errorhandler(422)
     @app.errorhandler(429)
+    @app.errorhandler(503)
+    @app.errorhandler(504)
     def api_error(error):
         return jsonify(error=error.description), error.code
 
@@ -213,6 +260,100 @@ def create_app(settings=None):
         if asset not in ASSETS:
             abort(404)
         return send_from_directory(web, asset)
+
+    @app.get('/spray-bench/')
+    def bench_page():
+        if not browser(False):
+            return redirect('/')
+        html = (bench_web / 'index.html').read_text(encoding='utf-8')
+        return html.replace('<html lang="zh-CN">', '<html lang="zh-CN" data-cloud="true">', 1)
+
+    @app.get('/spray-bench/<asset>')
+    def bench_asset(asset):
+        browser()
+        if asset not in ('bench.js', 'bench.css'):
+            abort(404)
+        return send_from_directory(bench_web, asset)
+
+    @app.get('/api/v1/spray')
+    def bench_status():
+        browser()
+        with guard:
+            return jsonify(bench_sample(time.monotonic()))
+
+    @app.post('/api/v1/spray')
+    @app.post('/api/v1/spray/stop')
+    def bench_command():
+        nonlocal bench_lease, bench_job
+        sid = browser()
+        data = obj()
+        stop_bench = request.path.endswith('/stop')
+        op, arg = (0, 0) if stop_bench else (data.get('op'), data.get('arg'))
+        if (type(op) is not int or type(arg) is not int or
+                (not stop_bench and (arg not in BENCH_OPERATIONS.get(op, ()) or (op == 5 and arg == 0)))):
+            abort(400, '台架指令参数无效')
+        now = time.monotonic()
+        with guard:
+            expire(now)
+            expire_bench(now)
+            boot = telemetry.get('boot_id')
+            sample = bench_sample(now)
+            if (type(boot) is not int or not 1 <= boot < 2**31 or
+                    now - last_poll > DEVICE_FRESH or telemetry.get('spray_cloud') is not True or
+                    now - telemetry_at > DEVICE_FRESH):
+                abort(503, '车端离线或需要云端台架固件')
+            if stop_bench:
+                if not bench_lease and telemetry.get('spray_remote') is not True:
+                    abort(409, '当前没有云端台架操作')
+                bench_lease = None
+            elif op == 1:
+                if (lease or bench_lease or bench_job or telemetry.get('lan_control') is True or
+                        telemetry.get('armed') is not False or telemetry.get('local_enable') is not True or
+                        telemetry.get('stm32_online') is not True or telemetry.get('estop') is not False or
+                        ota and now < ota['until'] or sample.get('available') is not True or
+                        not isinstance(sample.get('config'), int) or not sample['config'] & 1 or
+                        sample.get('state') not in (0, 1, 8, 9)):
+                    abort(409, '请先停止遥控或升级，确认台架停稳并在线')
+                bench_lease = dict(sid=sid, key=secrets.randbelow(2**31-1)+1,
+                                   boot_id=boot, until=now+BENCH_LEASE, seq=0)
+            else:
+                seq = data.get('seq')
+                if (not bench_lease or bench_lease['sid'] != sid or data.get('token') != bench_lease['key'] or
+                        type(seq) is not int or not bench_lease['seq'] < seq < 2**31):
+                    return jsonify(error='台架会话已结束', session_expired=True), 409
+                if op != 2 and bench_job:
+                    abort(409, '正在等待车端确认前一条指令')
+                bench_lease.update(seq=seq, until=now+BENCH_LEASE)
+                if op == 2:
+                    return jsonify(sample)
+            key = bench_lease['key'] if bench_lease else None
+            job = dict(id=secrets.randbelow(2**31-1)+1, boot_id=boot, op=op, arg=arg, until=now+BENCH_OFFER)
+            bench_job = job
+
+        # Wait for the ESP32 receipt without occupying the state lock. The page
+        # subsequently checks the STM32 command sequence before showing completion.
+        deadline = now + 2.15
+        while time.monotonic() < deadline:
+            with guard:
+                receipt = telemetry.get('spray_receipt')
+                if (telemetry.get('boot_id') == boot and isinstance(receipt, dict) and receipt.get('id') == job['id']):
+                    if bench_job is job:
+                        bench_job = None
+                    if op == 3 or (op == 1 and receipt.get('code') != 202):
+                        if bench_lease and bench_lease['key'] == key:
+                            bench_lease = None
+                    if receipt.get('code') != 202:
+                        abort(409, '车端拒绝指令，请核对台架状态')
+                    return (jsonify(token=key, seq=receipt.get('seq')), 202)
+                if bench_job is not None and bench_job is not job:
+                    abort(409, '台架指令已被停止指令替换')
+            time.sleep(0.035)
+        with guard:
+            if bench_job is job:
+                bench_job = None
+            if op == 1 and bench_lease and bench_lease['key'] == key:
+                bench_lease = None
+        abort(504, '未确认车端收到指令，请检查现场状态')
 
     @app.post('/api/v1/login')
     def login():
@@ -436,12 +577,13 @@ def create_app(settings=None):
         with guard:
             last_poll = now
             expire(now)
+            offer = bench_offer(now)
             selected = camera if lease or now - camera_at < 5 else 0
             if not lease:
                 job = ota and now < ota['until'] and ota['phase']=='queued'
                 if job:
                     return jsonify(grant=0, camera=0, ota=dict(id=ota['id'], size=len(ota['image']), sha256=ota['sha256'], target=ota['target']))
-                return jsonify(grant=0, camera=0 if ota and now < ota['until'] else selected)
+                return jsonify(grant=0, camera=0 if ota and now < ota['until'] else selected, **offer)
             remaining = max(0, int((lease['until'] - now) * 1000))
             job = dict(jog_id=lease['jog_id'], **lease['job']) if (
                 now < lease['job_until'] and job_status(now)['phase']=='pending') else {}

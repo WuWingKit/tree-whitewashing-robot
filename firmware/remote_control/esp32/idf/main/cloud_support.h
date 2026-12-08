@@ -15,7 +15,12 @@ extern "C" {
 
 namespace cloud {
 constexpr unsigned uartFresh=350, maxRtt=180, maxJpeg=60u*1024u;
+struct BenchMessage {
+    uint32_t key, leaseUntil, id, commandUntil;
+    int op, arg;
+};
 struct Command {
+    BenchMessage bench;
     uint32_t grant, deadline, jogId;
     int left, right, upper, mode, value, camera, holdMode, holdValue;
     bool stale;
@@ -28,6 +33,7 @@ String snapshot;
 String scanSsid;
 bool scanPending=false;
 std::atomic<int> activeCamera{0};
+std::atomic<bool> benchTelemetryFast{false};
 std::atomic<int> lastPollHttp{0},lastTelemetryHttp{0};
 bool authorized=false, waitingArm=false, workersReady=false;
 uint32_t bootId=0;
@@ -37,10 +43,54 @@ uint8_t actuatorHoldMode=0;
 int actuatorHoldValue=0;
 const char *jogPhase="idle";
 Command applied{};
+uint32_t benchKey=0,benchToken=0,benchLeaseUntil=0,benchReceiptId=0,benchReceiptAt=0;
+uint16_t benchReceiptSeq=0;
+int benchReceiptCode=0;
+
+bool benchOwned() {
+    return benchKey && ((sprayToken && sprayToken==benchToken) || sprayAutomatic() || sprayStopPending);
+}
+
 
 bool fresh(uint32_t now,uint32_t then,unsigned cap) {return now-then<cap;}
 bool before(uint32_t now,uint32_t until) {return (int32_t)(until-now)>0;}
 bool network() {return WiFi.status()==WL_CONNECTED && time(nullptr)>1700000000;}
+
+void benchTick(const BenchMessage *message,uint32_t now) {
+    if(message && benchKey && message->key==benchKey && message->leaseUntil && before(now,message->leaseUntil))
+        benchLeaseUntil=message->leaseUntil;
+    if(benchKey && benchToken && sprayToken==benchToken) {
+        if(!authorized || !before(now,benchLeaseUntil)) {
+            if(!sprayAutomatic()) sprayCancelLease();
+        } else if(!sprayAutomatic()) {
+            sprayWebAt=now;
+        }
+    }
+    if(!benchOwned()) benchKey=benchToken=0;
+    if(!message || !message->id || message->id==benchReceiptId ||
+       !before(now,message->commandUntil)) return;
+    benchReceiptId=message->id;benchReceiptAt=now;benchReceiptSeq=0;benchReceiptCode=409;
+    if(message->op==0) {
+        if(benchOwned()) {
+            sprayOperatorStop();
+            sprayCancelLease();
+            benchReceiptCode=202;
+        }
+        return;
+    }
+    if(!authorized || otaLocked || scanPending || !message->key || !message->leaseUntil ||
+       !before(now,message->leaseUntil)) return;
+    if(message->op==RC_SPRAY_ENTER) {
+        const SprayReceipt result=sprayCommand(message->op,message->arg,0,0);
+        benchReceiptCode=result.code;benchReceiptSeq=result.seq;
+        if(result.code==202) {
+            benchKey=message->key;benchToken=sprayToken;benchLeaseUntil=message->leaseUntil;
+        }
+    } else if(benchOwned() && message->key==benchKey && sprayToken==benchToken) {
+        const SprayReceipt result=sprayCommand(message->op,message->arg,benchToken,sprayWebSeq+1);
+        benchReceiptCode=result.code;benchReceiptSeq=result.seq;
+    }
+}
 
 void cancelGrant() {
     if (applied.grant) rejectedGrant=applied.grant;
@@ -138,12 +188,15 @@ void captureSnapshot() {
       ",\"stm32_generation\":"+String(stm32IapLive()?mcuIapGeneration:0)+
       ",\"stm32_online\":"+(mcuLive()?"true":"false")+
       ",\"local_enable\":"+(authorized&&!otaLocked&&!scanPending?"true":"false")+
-      ",\"lan_control\":"+((token || sprayMaintenanceBlocked())?"true":"false")+
+      ",\"lan_control\":"+((token || sprayMaintenanceBlocked() || benchOwned())?"true":"false")+
       ",\"estop\":"+(mcuEstop?"true":"false")+
       ",\"armed\":"+(applied.grant && mcuArmed && !waitingArm?"true":"false")+
       ",\"control_grant\":"+String(applied.grant)+",\"rejected_grant\":"+String(rejectedGrant)+
       ",\"jog\":{\"id\":"+String(lastJog)+",\"grant\":"+String(applied.grant)+",\"phase\":\""+jogPhase+"\"}"+
-      ",\"cloud_ota\":true"+
+      ",\"cloud_ota\":true,\"spray_cloud\":true"+
+      ",\"spray\":"+sprayJSON()+",\"spray_remote\":"+(benchOwned()?"true":"false")+
+      ",\"spray_receipt\":{\"id\":"+String(benchReceiptId)+",\"code\":"+String(benchReceiptCode)+
+      ",\"seq\":"+String(benchReceiptSeq)+"}"+
       ",\"rssi_dbm\":"+String(WiFi.RSSI())+
       ",\"hotspot_ipv4_sharing\":"+(hotspot::online.load()?"true":"false")+
       ",\"upper\":"+upperJSON()+",\"actuator_test\":"+testJSON()+
@@ -259,6 +312,20 @@ void commandTask(void *) {
         next.value=field(root,"value",0,-1,RC_TEST_SLIDE_MAX_STEPS);
         next.holdMode=field(root,"hold_mode",0,RC_TEST_SERVO,RC_TEST_SLIDE_HOLD_B);
         next.holdValue=field(root,"hold_value",0,-1,RC_TEST_SLIDE_MAX_HZ);
+        const auto bench=cJSON_GetObjectItemCaseSensitive(root,"spray");
+        if(bench && elapsed<=450u && (uint32_t)field(bench,"boot_id",0,1,INT32_MAX)==bootId) {
+            const uint32_t lease=(uint32_t)field(bench,"lease_ms",0,0,3000);
+            const uint32_t ttl=(uint32_t)field(bench,"ttl_ms",0,0,1800);
+            next.bench.key=(uint32_t)field(bench,"key",0,0,INT32_MAX);
+            if(lease>elapsed) next.bench.leaseUntil=now+lease-elapsed;
+            const int op=field(bench,"op",-1,0,RC_SPRAY_AUTO_WET);
+            if(ttl>elapsed && op>=0 && op!=RC_SPRAY_HOLD_SLIDE && op!=RC_SPRAY_HOLD_SERVO) {
+                next.bench.id=(uint32_t)field(bench,"id",0,0,INT32_MAX);
+                next.bench.op=op;
+                next.bench.arg=field(bench,"arg",0,-3600,3600);
+                next.bench.commandUntil=now+ttl-elapsed;
+            }
+        }
         const bool moving=next.left || next.right || next.upper || next.jogId || next.holdMode;
         const unsigned ttl=(unsigned)field(root,"ttl_ms",0,0,moving?250:900);
         next.stale=granted && (elapsed>(moving?maxRtt:450u) || ttl<=elapsed);
@@ -278,7 +345,8 @@ void pushTask(void *) {
         hotspot::tick(millis());
         if (network()) {
             uint32_t now=millis();
-            if (!fresh(now,lastReport,700)) {
+            const bool benchTraffic=benchTelemetryFast.load();
+            if (!fresh(now,lastReport,benchTraffic?140:700)) {
                 lastReport=now;
                 xSemaphoreTake(snapshotLock,portMAX_DELAY);const String body=snapshot;xSemaphoreGive(snapshotLock);
                 if (body.length()) lastTelemetryHttp.store(request(h,"/api/v1/device/telemetry","application/json",body.c_str(),body.length()));
@@ -349,7 +417,10 @@ static void cloudTick(uint32_t now) {
         return;
     }
     Command next{};
-    if (xQueueReceive(incoming,&next,0)==pdTRUE) {
+    const bool gotCommand=xQueueReceive(incoming,&next,0)==pdTRUE;
+    benchTick(gotCommand?&next.bench:nullptr,now);
+    benchTelemetryFast.store(benchOwned() || (benchReceiptId && fresh(now,benchReceiptAt,2500)));
+    if (gotCommand) {
         cameraAt=now;
         if (!token && !otaLocked && activeCamera.load()!=next.camera) {
             activeCamera.store(next.camera);
@@ -380,7 +451,7 @@ static void cloudTick(uint32_t now) {
         if (!token) cameras_stop();
     }
     brown_vision_select(activeCamera.load());
-    if (!fresh(now,lastSnapshot,220)) {lastSnapshot=now;captureSnapshot();}
+    if (!fresh(now,lastSnapshot,benchTelemetryFast.load()?80:220)) {lastSnapshot=now;captureSnapshot();}
     cloudOtaTick(now);
 }
 

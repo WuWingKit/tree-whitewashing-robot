@@ -68,6 +68,72 @@ class RobotServerTest(unittest.TestCase):
         return self.post('/operator/command', dict(grant=grant, seq=seq, left=left, right=right,
                                                    pump=0, mixer=0, **kwargs))
 
+    def bench_report(self, boot=31, **fields):
+        self.report(boot_id=boot, armed=False, cloud_ota=True, spray_cloud=True,
+                    spray=dict(available=True, config=17, state=0), **fields)
+
+    def bench_reply(self, path, data, expected_op, after_poll=None):
+        def accept(_):
+            polled = self.device_poll()
+            self.assertEqual(polled['grant'], 0)
+            offer = polled['spray']
+            self.assertEqual(offer['op'], expected_op)
+            self.assertGreater(offer['ttl_ms'], 0)
+            if after_poll:
+                after_poll()
+            self.bench_report(spray_receipt=dict(id=offer['id'], code=202, seq=451))
+        with patch('cloud.robot_server.time.sleep', accept):
+            return self.post(path, data)
+
+    def test_cloud_bench_requires_login_supported_firmware_and_origin(self):
+        self.assertEqual(self.browser.get('/spray-bench/',base_url=self.origin).status_code, 200)
+        with self.browser.get('/spray-bench/bench.js',base_url=self.origin) as script:
+            self.assertEqual(script.status_code, 200)
+        self.assertEqual(self.device.get('/api/v1/spray',base_url=self.origin).status_code, 401)
+        self.assertEqual(self.device.get('/spray-bench/',base_url=self.origin).status_code, 302)
+        self.assertEqual(self.browser.post('/api/v1/spray',base_url=self.origin,
+                                          json=dict(op=1,arg=0)).status_code, 403)
+        self.device_poll()
+        self.report(boot_id=31, armed=False)
+        self.assertEqual(self.post('/spray',dict(op=1,arg=0)).status_code, 503)
+        self.assertFalse(self.read('/spray').json['supported'])
+
+    def test_cloud_bench_lease_receipt_stop_and_expiry(self):
+        self.online()
+        self.bench_report()
+        def blocked():
+            self.assertEqual(self.post('/operator/arm', {}).status_code, 409)
+            self.assertFalse(self.read('/operator/ota').json['can_upload'])
+        claimed = self.bench_reply('/spray',dict(op=1,arg=0),1,blocked)
+        self.assertEqual(claimed.status_code, 202)
+        self.assertEqual(claimed.json['seq'], 451)
+        key = claimed.json['token']
+        self.assertEqual(self.post('/spray',dict(op=2,arg=0,token=key+1,seq=2)).status_code, 409)
+        self.assertEqual(self.post('/spray',dict(op=14,arg=40,token=key,seq=2)).status_code, 400)
+        self.assertEqual(self.bench_reply('/spray',dict(op=5,arg=40,token=key,seq=2),5).status_code, 202)
+        self.assertEqual(self.post('/spray',dict(op=2,arg=0,token=key,seq=3)).status_code, 200)
+        self.assertEqual(self.bench_reply('/spray/stop',{},0).status_code, 202)
+        self.assertNotIn('spray',self.device_poll())
+        self.assertEqual(self.post('/spray',dict(op=2,arg=0,token=key,seq=4)).status_code, 409)
+        old = self.bench_reply('/spray',dict(op=1,arg=0),1).json['token']
+        self.now += 3
+        self.bench_report()
+        self.assertNotIn('spray',self.device_poll())
+        self.assertEqual(self.post('/spray',dict(op=5,arg=40,token=old,seq=2)).status_code, 409)
+
+    def test_cloud_bench_does_not_deliver_delayed_commands_after_reboot(self):
+        self.online()
+        self.bench_report()
+        claim = self.bench_reply('/spray',dict(op=1,arg=0),1)
+        def reboot(_):
+            self.bench_report(boot=32)
+            self.now += 2.2
+            self.assertNotIn('spray',self.device_poll())
+        with patch('cloud.robot_server.time.sleep',reboot):
+            result = self.post('/spray',dict(op=18,arg=1200,token=claim.json['token'],seq=2))
+        self.assertEqual(result.status_code, 504)
+        self.assertNotIn('spray',self.device_poll())
+
     def test_start_requires_fresh_video_and_local_authorization(self):
         self.assertFalse(self.read('/state').json['device_online'])
         self.assertEqual(self.post('/operator/arm', {}).status_code, 409)
