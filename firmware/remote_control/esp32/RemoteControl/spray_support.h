@@ -71,7 +71,7 @@ static String sprayJSON() {
       ",\"owner\":"+(sprayToken?"true":"false")+
       ",\"ack\":"+String(sprayAck)+",\"result\":"+String(sprayResult)+",\"reason\":"+String(sprayReason)+
       ",\"servo\":"+String(mcuServoTarget)+",\"wheel_left\":"+String(mcuLeft)+
-      ",\"wheel_right\":"+String(mcuRight)+"}";
+      ",\"wheel_right\":"+String(mcuRight)+",\"encoders\":"+wheelStatusJSON()+"}";
 }
 struct SprayReceipt {
     int code;

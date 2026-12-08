@@ -10,7 +10,8 @@
 <main>
 <header>
 <h1>喷涂台架</h1>
-<p class="muted" data-cloud-only><a href="/">返回控制台</a></p>
+<p class="muted" data-cloud-only><a href="/">返回云端控制台</a> · <a href="http://192.168.4.1/spray-bench/">切换到局域网台架</a></p>
+<p class="muted" data-vehicle-only><a href="/">返回局域网操控</a> · <a href="https://robot.qianban.cloud/spray-bench/">切换到云端台架</a></p>
 <p class="muted" data-cloud-only>通过云端连接。确认底盘动力已断开，现场有人看护，并留出环臂和滑台的活动空间。</p>
 <p class="muted" data-hotspot-only>连接 TreeRobotTest 热点。开始前断开底盘动力，确认环臂和滑台周围有足够空间。</p>
 <div class="row">
@@ -62,7 +63,18 @@
 <p id="readout" role="status">等待车端状态</p>
 <p id="notice" aria-live="polite"></p>
 </section>
+<section class="summary"><h2>四轮 PID</h2>
+  <p data-pid-mode role="status">等待 STM32 回报</p>
+  <dl class="wheel-readings">
+    <div><dt>M1 左前</dt><dd data-pid-wheel="0">—</dd></div>
+    <div><dt>M2 左后</dt><dd data-pid-wheel="1">—</dd></div>
+    <div><dt>M3 右前</dt><dd data-pid-wheel="2">—</dd></div>
+    <div><dt>M4 右后</dt><dd data-pid-wheel="3">—</dd></div>
+  </dl>
+  <p class="muted">单位为编码器计数/秒，符号代表方向。</p>
+</section>
 </main>
+<script src="wheel_status.js" defer></script>
 <script src="bench.js" defer></script>
 </body>
 </html>

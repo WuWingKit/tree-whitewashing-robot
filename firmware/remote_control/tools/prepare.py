@@ -176,6 +176,18 @@ def prepare_sketch():
     html=(sketch/"ota.html").read_text(encoding="utf-8")
     assert ')RCOTA"' not in html
     (sketch/"ota_ui.h").write_text('#pragma once\n#include <pgmspace.h>\nstatic const char OTA_UI[] PROGMEM=R"RCOTA(\n'+html+'\n)RCOTA";\n',encoding="utf-8")
+    bench = ROOT.parents[1] / "software/spray_bench"
+    assets = {"BENCH_HTML": "index.html", "BENCH_JS": "bench.js", "BENCH_CSS": "bench.css",
+              "WHEEL_STATUS_JS": "wheel_status.js"}
+    declarations = ["#pragma once", "#include <pgmspace.h>"]
+    for symbol, name in assets.items():
+        content = (bench / name).read_text(encoding="utf-8")
+        if symbol == "BENCH_HTML":
+            content = content.replace('<html lang="zh-CN">', '<html lang="zh-CN" data-vehicle="true">', 1)
+        if ')RCBENCH"' in content:
+            raise ValueError(f"Unsupported C++ raw string delimiter in {name}")
+        declarations.append(f'static const char {symbol}[] PROGMEM=R"RCBENCH({content})RCBENCH";')
+    (sketch / "bench_ui.h").write_text("\n".join(declarations) + "\n", encoding="utf-8")
     credentials=ROOT/"esp32/ota_access.json"
     if not credentials.exists():
         credentials.write_text(json.dumps({"username":"admin","password":secrets.token_urlsafe(24)},indent=2),encoding="utf-8")

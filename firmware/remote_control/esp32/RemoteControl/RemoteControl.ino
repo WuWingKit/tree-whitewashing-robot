@@ -11,6 +11,7 @@
 #include "stm32_ota.h"
 #endif
 #include "web_ui.h"
+#include "bench_ui.h"
 #include "robot_pinmap.h"
 
 static const char *AP_SSID="TreeRobotTest";
@@ -62,6 +63,7 @@ static uint32_t actuatorRequests=0,actuatorForwards=0;
 static int16_t wheelSpeed[4]={};
 static uint32_t wheelSpeedAt[2]={},wheelModeAt=0;
 static uint8_t wheelMode=0,wheelFault=0;
+static bool wheelModeSeen=false;
 static const char *lastControlStop="none";
 static void receiveSTM();
 #ifdef TREE_CAMERA_STM32_HUB
@@ -123,6 +125,7 @@ static bool webLeaseExpired(uint32_t now, bool motionRequested);
 #include "ota_support.h"
 #include "sensor_support.h"
 #include "upper_support.h"
+static String wheelStatusJSON();
 #include "spray_support.h"
 static bool webLeaseExpired(uint32_t now, bool motionRequested) {
   // Only a verified neutral interval can use the longer lease. A new
@@ -174,8 +177,9 @@ static void handleDrive() {
 }
 static String wheelStatusJSON() {
   const uint32_t now=millis();
-  const uint8_t mode=(uint32_t)(now-wheelModeAt)<500u?wheelMode:0;
-  String body=String("{\"mode\":")+String(mode)+",\"fault_mask\":"+String(mode?wheelFault:0)+",\"cps\":[";
+  const bool reported=mcuLive() && wheelModeSeen && (uint32_t)(now-wheelModeAt)<600u;
+  const uint8_t mode=reported?wheelMode:0;
+  String body=String("{\"reported\":")+(reported?"true":"false")+",\"mode\":"+String(mode)+",\"fault_mask\":"+String(mode?wheelFault:0)+",\"cps\":[";
   for(unsigned i=0;i<4;++i) {
     if(i) body+=",";
     if(mode && (uint32_t)(now-wheelSpeedAt[i/2u])<500u) body+=String(wheelSpeed[i]);
@@ -207,6 +211,24 @@ void setup() {
   WiFi.mode(WIFI_AP);
   if(!WiFi.softAP(AP_SSID,AP_PASS,1,false,2)) {while(true) {sendFrame(RC_STOP);delay(100);}}
   server.on("/",HTTP_GET,[](){server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",WEB_UI);});
+  server.on("/spray-bench/",HTTP_GET,[](){
+    server.sendHeader("Cache-Control","no-store");
+    server.send_P(200,"text/html; charset=utf-8",BENCH_HTML);
+  });
+  auto wheelAsset=[](){
+    server.sendHeader("Cache-Control","no-store");
+    server.send_P(200,"text/javascript; charset=utf-8",WHEEL_STATUS_JS);
+  };
+  server.on("/wheel_status.js",HTTP_GET,wheelAsset);
+  server.on("/spray-bench/wheel_status.js",HTTP_GET,wheelAsset);
+  server.on("/spray-bench/bench.js",HTTP_GET,[](){
+    server.sendHeader("Cache-Control","no-store");
+    server.send_P(200,"text/javascript; charset=utf-8",BENCH_JS);
+  });
+  server.on("/spray-bench/bench.css",HTTP_GET,[](){
+    server.sendHeader("Cache-Control","no-store");
+    server.send_P(200,"text/css; charset=utf-8",BENCH_CSS);
+  });
   server.on("/api/arm",HTTP_POST,handleArm);
   server.on("/api/drive",HTTP_POST,handleDrive);
   server.on("/api/upper",HTTP_POST,handleUpper);
@@ -244,7 +266,7 @@ static void receiveSTM() {
     }
     if(f.type==RC_STATUS_ENCODER_MODE && f.left>=RC_WHEEL_OFF && f.left<=RC_WHEEL_CLOSED_LOOP &&
        f.right>=0 && f.right<=15) {
-      wheelMode=(uint8_t)f.left;wheelFault=(uint8_t)f.right;wheelModeAt=millis();
+      wheelMode=(uint8_t)f.left;wheelFault=(uint8_t)f.right;wheelModeAt=millis();wheelModeSeen=true;
     }
 #ifdef TREE_CAMERA_STM32_HUB
     if(f.type==STM32_IAP_STATUS && (f.left==1 || f.left==2) && (f.right>>8)==STM32_OTA_VERSION) {

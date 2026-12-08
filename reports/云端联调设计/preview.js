@@ -68,6 +68,7 @@ function currentSample() {
       if (!sensor.valid) return [null, '无效', 'warn', '状态码 ' + sensor.status];
       return [sensor.mm, '有效', 'good', '车端样本 ' + sensor.age_ms + ' ms'];
     }),
+    encoders: on && t.stm32_online ? t.encoders : null,
     actuators: [
       upper ? (upper.mixer_output ? '已输出' : '关闭') : '未回报',
       upper ? (upper.pump_output ? '已输出' : '关闭') : '未回报',
@@ -126,6 +127,7 @@ function render() {
   renderOta();
   if (!robotLive) robotOperator.setScenario(byId('scenario').value);
   const sample = robotLive ? currentSample() : fixtures[byId('scenario').value];
+  if (typeof renderWheelPID === "function") renderWheelPID(sample.encoders);
   badge(byId('connection'), sample.label, sample.tone);
   byId('heartbeat').textContent = sample.heartbeat;
   byId('cloud-link').textContent = sample.cloud;
@@ -136,7 +138,7 @@ function render() {
     badge(document.querySelector(`[data-sensor="${index}"]`), status, tone);
     document.querySelector(`[data-age="${index}"]`).textContent = age;
   });
-  const labels = ['搅拌电机 CH1', '水泵 CH2', '三线 PWM 舵机', 'HU108 滑台'];
+  const labels = ['搅拌电机 CH1', '水泵 CH2', 'ZP10S 环臂舵机', 'HU108 滑台'];
   byId('actuators').replaceChildren(...labels.map((label, i) => {
     const row = document.createElement('div');
     const name = document.createElement('dt');

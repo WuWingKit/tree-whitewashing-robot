@@ -4,10 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>树木涂白机器人 · 云端控制台</title>
-  <link rel="stylesheet" href="styles.css?v=20261201-camera-orientation">
+  <link rel="stylesheet" href="styles.css?v=20261208-dual-link">
   <script defer src="live.js?v=20261201-camera-orientation"></script>
   <script defer src="operator.js?v=20261201-camera-orientation"></script>
-  <script defer src="preview.js?v=20261201-camera-orientation"></script>
+  <script defer src="wheel_status.js?v=20261208"></script>
+  <script defer src="preview.js?v=20261208-dual-link"></script>
 </head>
 <body>
   <main id="login" class="login-layout">
@@ -32,6 +33,7 @@
         <button class="primary" type="submit">登录</button>
         <button id="demo" class="secondary" type="button">直接体验演示</button>
         <p class="preview-note">演示数据和登录校验均在当前浏览器内运行。</p>
+        <p class="muted">已连接 TreeRobotTest 热点？ <a href="http://192.168.4.1/">打开车载局域网页</a></p>
       </form>
     </div>
   </main>
@@ -45,7 +47,8 @@
         <button type="button" data-page="camera">摄像头</button>
         <button type="button" data-page="ota">固件升级</button>
         <button type="button" data-page="events">事件记录</button>
-        <a class="nav-link" href="/spray-bench/">喷涂台架</a>
+        <a class="nav-link" href="/spray-bench/">喷涂台架 · 云端</a>
+        <a class="nav-link" href="http://192.168.4.1/">局域网直连</a>
       </nav>
       <div class="sidebar-bottom"><span id="operator-account">演示账号 · 操作员</span><button id="logout" type="button">退出登录</button></div>
     </aside>
@@ -62,6 +65,16 @@
           <div><p class="eyebrow">设备连接</p><div class="connection-state"><span id="connection" class="badge"></span><span id="heartbeat" class="muted"></span></div></div>
           <dl class="links"><div><dt>ESP32 → 服务器</dt><dd id="cloud-link"></dd></div><div><dt>STM32 → ESP32</dt><dd id="stm-link"></dd></div><div><dt>无线信号</dt><dd id="rssi"></dd></div></dl>
         </article>
+        <article class="panel pid-panel"><h2>四轮 PID</h2>
+  <p data-pid-mode role="status">等待 STM32 回报</p>
+  <dl class="wheel-readings">
+    <div><dt>M1 左前</dt><dd data-pid-wheel="0">—</dd></div>
+    <div><dt>M2 左后</dt><dd data-pid-wheel="1">—</dd></div>
+    <div><dt>M3 右前</dt><dd data-pid-wheel="2">—</dd></div>
+    <div><dt>M4 右后</dt><dd data-pid-wheel="3">—</dd></div>
+  </dl>
+  <p class="muted">单位为编码器计数/秒，符号代表方向。</p>
+</article>
         <div class="section-heading"><h2>ToF 测距</h2><span class="muted">单位 mm</span></div>
         <div id="sensors" class="sensor-grid" aria-live="polite">
           <article class="panel reading"><div><h3>测距 1</h3><span class="badge" data-sensor="0"></span></div><p><strong data-value="0">—</strong><span>mm</span></p><small data-age="0"></small></article>

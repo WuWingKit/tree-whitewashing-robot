@@ -5,6 +5,7 @@ stm32/*.uvguix.*
 esp32/RemoteControl/src/rc_protocol.c
 esp32/RemoteControl/src/rc_protocol.h
 esp32/RemoteControl/web_ui.h
+esp32/RemoteControl/bench_ui.h
 esp32/RemoteControl/ota_ui.h
 esp32/RemoteControl/ota_config.h
 esp32/ota_access.json

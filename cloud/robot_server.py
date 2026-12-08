@@ -69,6 +69,7 @@ def create_app(settings=None):
         PERMANENT_SESSION_LIFETIME=1800, SESSION_REFRESH_EACH_REQUEST=False,
     )
     expected_origin = settings['ROBOT_ORIGIN']
+    browser_origins = {expected_origin, *settings.get('ROBOT_OPERATOR_ORIGINS', '').split()}
     device_token = settings['ROBOT_DEVICE_TOKEN']
     if len(device_token) < 24 or len(app.secret_key) < 32:
         raise ValueError('Use randomly generated device and session credentials')
@@ -91,7 +92,7 @@ def create_app(settings=None):
         supported = telemetry.get('spray_cloud') is True and isinstance(sample, dict)
         if not connected or not supported:
             return dict(available=False, device_online=connected, supported=supported)
-        return dict(sample, device_online=True, supported=True)
+        return dict(sample, device_online=True, supported=True, encoders=telemetry.get('encoders', sample.get('encoders')))
 
     def expire_bench(now):
         nonlocal bench_lease, bench_job
@@ -227,7 +228,7 @@ def create_app(settings=None):
     @app.before_request
     def check_origin():
         if request.method == 'POST' and not request.path.startswith('/api/v1/device/'):
-            if request.headers.get('Origin') != expected_origin:
+            if request.headers.get('Origin') not in browser_origins:
                 abort(403)
 
     @app.after_request
@@ -250,6 +251,11 @@ def create_app(settings=None):
     def api_error(error):
         return jsonify(error=error.description), error.code
 
+    # The cloud console and bench use the same read-only wheel renderer.
+    @app.get('/wheel_status.js')
+    def wheel_status_asset():
+        return send_from_directory(bench_web, 'wheel_status.js')
+
     @app.get('/')
     def page():
         html = (web / 'index.html').read_text(encoding='utf-8')
@@ -271,7 +277,7 @@ def create_app(settings=None):
     @app.get('/spray-bench/<asset>')
     def bench_asset(asset):
         browser()
-        if asset not in ('bench.js', 'bench.css'):
+        if asset not in ('bench.js', 'bench.css', 'wheel_status.js'):
             abort(404)
         return send_from_directory(bench_web, asset)
 

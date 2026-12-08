@@ -590,6 +590,14 @@ void robot_control_poll(void) {
                 next_wheels=(uint8_t)((next_wheels+1u)%3u);
             }
         }
+#elif ROBOT_WIRING_PROFILE == 2
+        static uint32_t last_wheel_mode;
+        if(now-last_wheel_mode>=300u) {
+            frame.type=RC_STATUS_ENCODER_MODE;frame.seq=0;
+            frame.left=RC_WHEEL_OFF;frame.right=0;
+            rc_encode(raw,&frame);
+            if(uart_send_frame(raw)) last_wheel_mode=now;
+        }
 #endif
         HAL_GPIO_WritePin(GPIOF,GPIO_PIN_9,control.armed?GPIO_PIN_RESET:GPIO_PIN_SET);
         HAL_GPIO_WritePin(GPIOF,GPIO_PIN_10,(now/500u)&1u?GPIO_PIN_RESET:GPIO_PIN_SET);

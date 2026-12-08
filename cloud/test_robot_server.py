@@ -85,6 +85,30 @@ class RobotServerTest(unittest.TestCase):
         with patch('cloud.robot_server.time.sleep', accept):
             return self.post(path, data)
 
+    def test_bench_and_console_report_wheel_mode_and_hide_stale_feedback(self):
+        self.device_poll()
+        wheels = dict(reported=True, mode=2, cps=[85, 86, 83, 84], fault_mask=4)
+        self.bench_report(encoders=wheels)
+        self.assertEqual(self.read('/state').json['telemetry']['encoders'], wheels)
+        self.assertEqual(self.read('/spray').json['encoders'], wheels)
+        with self.device.get('/wheel_status.js') as asset:
+            self.assertEqual(asset.status_code, 200)
+            self.assertIn(b'renderWheelPID', asset.data)
+        self.now += 3
+        self.assertNotIn('encoders', self.read('/state').json['telemetry'])
+        self.assertNotIn('encoders', self.read('/spray').json)
+
+    def test_accepts_only_configured_operator_origins(self):
+        alias = 'https://robot.qiannian.online'
+        app = create_app(dict(ROBOT_ORIGIN=self.origin, ROBOT_OPERATOR_ORIGINS=alias,
+                              ROBOT_DEVICE_TOKEN='d' * 32, ROBOT_SESSION_KEY='s' * 32,
+                              ROBOT_OPERATOR='tester', ROBOT_PASSWORD_HASH=generate_password_hash('test-password')))
+        for origin, expected in ((self.origin, 200), (alias, 200), ('https://unknown.example.test', 403)):
+            client = app.test_client()
+            response = client.post('/api/v1/login', base_url=origin, headers={'Origin': origin},
+                                   json=dict(username='tester', password='test-password'))
+            self.assertEqual(response.status_code, expected)
+
     def test_cloud_bench_requires_login_supported_firmware_and_origin(self):
         self.assertEqual(self.browser.get('/spray-bench/',base_url=self.origin).status_code, 200)
         with self.browser.get('/spray-bench/bench.js',base_url=self.origin) as script:

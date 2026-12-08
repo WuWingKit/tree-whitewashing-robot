@@ -200,7 +200,7 @@ void captureSnapshot() {
       ",\"rssi_dbm\":"+String(WiFi.RSSI())+
       ",\"hotspot_ipv4_sharing\":"+(hotspot::online.load()?"true":"false")+
       ",\"upper\":"+upperJSON()+",\"actuator_test\":"+testJSON()+
-      ",\"tof\":"+sensorRangeJSON()+",\"cameras\":";
+      ",\"tof\":"+sensorRangeJSON()+",\"encoders\":"+wheelStatusJSON()+",\"cameras\":";
     cJSON *list=cameras_json();
     char *encoded=list?cJSON_PrintUnformatted(list):nullptr;
     report+=encoded?encoded:"[]";

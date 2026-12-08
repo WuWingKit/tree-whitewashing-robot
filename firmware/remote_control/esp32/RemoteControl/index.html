@@ -4,9 +4,16 @@
 <style>
 body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;padding:18px;background:#f3f6fa;color:#17283b}button{padding:18px;font-size:18px;border:1px solid #a4b5c7;border-radius:9px;background:white;touch-action:none;user-select:none}button:disabled{opacity:.45}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:20px 0}#stop{background:#b52236;color:white}#arm{background:#176455;color:white}pre{background:#fff;padding:14px;white-space:pre-wrap}input{width:65%}.held{background:#bdd8ff}small{display:block;line-height:1.7}
 .motion-test{background:white;padding:16px;border-radius:9px;margin-top:16px}.motion-test input{width:auto}.motion-test input[type=number],.motion-test select{padding:6px;font-size:inherit}
+
+.wheel-readings{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin:12px 0}
+.wheel-readings div{border-radius:7px;background:#f2f6f5;padding:8px 10px}
+.wheel-readings dt{font-size:.86rem;color:#405952}
+.wheel-readings dd{margin:3px 0 0;font-weight:600;font-variant-numeric:tabular-nums}
+
 </style>
 <h1>底盘与上装联合测试</h1>
 <p><a href="/update" target="_blank" rel="noopener">固件升级（OTA）</a> · <a href="/sensors" target="_blank" rel="noopener">摄像头与测距</a> · 当前版本 <span id="version">正在读取</span></p>
+<p>当前使用 TreeRobotTest 局域网直连。 <a href="/spray-bench/">打开喷涂台架</a> · <a href="https://robot.qianban.cloud/">打开云端控制台</a></p>
 <p>先架空车轮核对方向。点击“启用遥控”，按住按钮或键盘运动，松开即停止输出。</p>
 <button id="arm">启用遥控</button> <button id="stop">停止并锁定（空格）</button>
 <p>占空比：<strong id="percent">20</strong>% <input id="speed" type="range" min="10" max="30" value="20" step="1"></p>
@@ -33,6 +40,17 @@ body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;padding:1
 <pre id="testStatus">等待 STM32 点动状态…</pre>
 </section>
 <pre id="status">正在连接STM32状态…</pre>
+<article class="motion-test"><h2>四轮 PID</h2>
+  <p data-pid-mode role="status">等待 STM32 回报</p>
+  <dl class="wheel-readings">
+    <div><dt>M1 左前</dt><dd data-pid-wheel="0">—</dd></div>
+    <div><dt>M2 左后</dt><dd data-pid-wheel="1">—</dd></div>
+    <div><dt>M3 右前</dt><dd data-pid-wheel="2">—</dd></div>
+    <div><dt>M4 右后</dt><dd data-pid-wheel="3">—</dd></div>
+  </dl>
+  <p class="muted">单位为编码器计数/秒，符号代表方向。</p>
+</article>
+<script src="/wheel_status.js"></script>
 <small>仅用于受控场地的低速开环测试；显示的是PWM指令，不是实测车速或编码器反馈。断联后需要重新启用。按键不响应时先点击页面空白处；切换窗口会锁定遥控。</small>
 <script>
 'use strict';
@@ -160,6 +178,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)lockOnLeave
 window.addEventListener('pagehide',lockOnLeave);
 setInterval(tick,80);
 function renderStatus(s){
+ renderWheelPID(s.online?s.encoders:null);
  const speed=byId('speed');
  speed.max=String((s.drive_max_duty??300)/10);
  byId('percent').textContent=speed.value;
@@ -204,7 +223,10 @@ async function poll(){
   const s=await r.json();
   if(snapshot===generation)renderStatus(s);
  }catch(e){
-  if(snapshot===generation&&!lockReason)byId('status').textContent='状态读取超时，正在自动重试…';
+  if(snapshot===generation) {
+   renderWheelPID(null);
+   if(!lockReason)byId('status').textContent='状态读取超时，正在自动重试…';
+  }
  }
  finally{clearTimeout(timer);idleStatusRequest=null;}
 }
