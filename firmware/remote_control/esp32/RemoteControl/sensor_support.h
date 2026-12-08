@@ -34,7 +34,9 @@ static void sensorReceive(const rc_frame_t &f) {
 static String sensorRangeJSON() {
  String json="[";uint32_t now=millis();
  for(unsigned i=0;i<3;i++) {
-  const RangeSample &s=ranges[i];bool valid=s.seen && now-s.at<750u && s.status==0 && s.mm>=20 && s.mm<=255;
+  const RangeSample &s=ranges[i];
+  bool valid=s.seen && now-s.at<750u && s.status==0 &&
+             s.mm>=RC_TOF_MIN_MM && s.mm<=RC_TOF_MAX_REPORTED_MM;
   if(i) json+=",";
   json+="{\"id\":"+String(i)+",\"valid\":"+(valid?"true":"false")+",\"mm\":"+(valid?String(s.mm):String("null"))+
    ",\"status\":"+String(s.status)+",\"status_text\":\""+
