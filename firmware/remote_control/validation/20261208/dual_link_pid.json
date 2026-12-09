@@ -1,0 +1,40 @@
+{
+  "date": "2026-12-08",
+  "source_commit": "87f7934b14682061cea60a90ace2437b60ca57b8",
+  "hardware_profile": "pcb_v2",
+  "camera_topology": "stm32-hub",
+  "cloud_ota": {
+    "esp32": {
+      "confirmed": true,
+      "reported_version": "0.7.29-dual-link-pid",
+      "size_bytes": 1276592,
+      "sha256": "6d4ce836d4617a7f71bc5f67401380d99b155b274085ddcb2d6a3382f93c7d23"
+    },
+    "stm32": {
+      "confirmed": true,
+      "build_wheel_mode": "pid",
+      "package_size_bytes": 75600,
+      "package_sha256": "93683b545b18c9e73cbf723b2e20063dbf538cf033fe4d6ab9be1b5e13e924ed",
+      "previous_slot": "B",
+      "previous_generation": 6,
+      "confirmed_slot": "A",
+      "confirmed_generation": 7
+    }
+  },
+  "post_update_telemetry": {
+    "stm32_online": true,
+    "armed": false,
+    "encoders": {
+      "reported": true,
+      "mode": 2,
+      "fault_mask": 0,
+      "cps": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "scope": "Confirmed firmware installation and stationary telemetry with actuator power disconnected. Wheel direction, encoder polarity, and closed-loop performance under load were not measured in this session."
+}

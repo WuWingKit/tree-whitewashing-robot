@@ -1,0 +1,76 @@
+# 树木涂白机器人
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
+
+用于在树干周围涂覆白色保护层的四轮机器人。侧置环臂可在树干周围开合，并沿竖直滑台升降。V4.2 样车使用 STM32F407 控制整车，由 ESP32-S3 负责 Wi-Fi、相机画面处理和操作界面。
+
+## 实物与 CAD
+
+| SolidWorks V21 总装 | V4.2 实物样车 |
+| --- | --- |
+| ![V21 整车等轴测 CAD 渲染](hardware/images/vehicle-v21-isometric.png) | ![实物样车的环臂张开，可见滑台及供液系统](hardware/images/vehicle-v42-prototype.jpg) |
+
+| V21 侧视图 | 喷涂环臂机构 |
+| --- | --- |
+| ![V21 下层后轮上方的 USB 集线器安装位置](hardware/images/vehicle-v21-side.png) | ![喷涂环臂和齿轮机构的 CAD 细节](hardware/images/gripper.png) |
+
+V21 侧视图显示四口 USB 集线器装在后轮上方。环臂图为单独的机构细节。
+
+## 当前实车状态
+
+V4.2 样车已在 **2026-12-08** 完成双板 OTA。ESP32 回报 **`0.7.29-dual-link-pid`**，STM32 确认在 **A 槽、序号 7** 运行 PID 版。固件源码对应 [`87f7934`](https://github.com/WuWingKit/tree-whitewashing-robot/commit/87f7934)。 [OTA 与遥测验证记录](firmware/remote_control/validation/20261208/dual_link_pid.json)
+
+| 系统 | 已验证状态 |
+| --- | --- |
+| 行驶与四轮速度 PID | 先前联调已验证手动行驶。最新升级后，STM32 回报闭环模式，四轮静止计数均为 0，无故障报码。轮向核对和带载 PID 调参仍需试车。 |
+| 相机与视觉 | 两路相机均可选择并实时预览，当前接法实测为 160 × 120 MJPEG。棕色色块标记及横向对中提供定位线索。视觉转向和按识别结果自动喷涂仍待开发。 |
+| 三路 ToF | 固件报告各路读数的有效性和数据年龄，已合入 3 倍量程配置。PVC 和树皮表面的有效量程仍需现场标定。 |
+| 环臂、HU108 滑台和水泵 | 先前已在实车试用本地标定和单次喷涂循环。STM32 保存标定并在车上运行已确认启动的循环。上电或流程中断后，由操作员重新确认最低点。 |
+| 水泵和搅拌 | 两路输出已通过操作页分别测试。 |
+
+## 操作样车
+
+| 连接方式 | 入口 |
+| --- | --- |
+| 云端 | 登录[云端控制台](https://robot.qianban.cloud/)，使用底盘操控、相机预览、喷涂台架以及 ESP32 或 STM32 OTA。 |
+| 局域网 | 连接车载热点 `TreeRobotTest`，打开[局域网操控页](http://192.168.4.1/)或[局域网喷涂台架](http://192.168.4.1/spray-bench/)。热点直连可脱离互联网使用。 |
+
+两边都显示实际控制模式、每秒编码器计数和故障标志。切换入口前先停止并锁定当前会话。STM32 确认启动后，即使浏览器断开，当前循环也在车端执行。流程依次张开环臂、降到最低点、合臂、上升喷涂、到顶停泵、张臂并回到底部。
+
+[喷涂台架标定](software/spray_bench/README.md) · [MD04 编码器接线](firmware/remote_control/WIRING.md#5-md04-编码器接口与速度闭环) · [OTA 指南](cloud/OTA_GUIDE.md)
+
+## 系统架构
+
+- **STM32F407** 控制 MD04 的四路电机，利用编码器反馈做逐轮闭环，读取三只 ToF，并运行喷涂流程。
+- **ESP32-S3** 通过 UART 与 STM32 通讯，经 SPI 接收 JPEG，对画面中的棕色区域打标并报告横向对中状态。相机 2 对应作业侧视角。
+- **双 USB 相机** 通过集线器接入 STM32 USB2，操作页可选择一路预览。
+- **上装机构** 包括齿轮传动环臂、HU108 驱动滑台、储液箱、水泵和搅拌器。
+
+[视觉观测与限制](cloud/README.md#色块识别打框与横向中心观测) · [V4.2 引脚配置](firmware/board_profiles/WIRING_PCB_V2.md) · [系统需求](docs/01-requirements.md)
+
+## 构建与验证
+
+在仓库根目录使用配套工具链执行。STM32 IAP 构建支持 `off`、`feedback` 和 `pid` 三种轮速模式。以下命令构建当前实车使用的 STM32 PID 双槽程序与配套的 ESP32 应用，构建过程不会烧录设备。
+
+```powershell
+python firmware/board_profiles/generate.py --check
+python firmware/remote_control/tools/test_core.py --suite wheel
+python firmware/remote_control/tools/test_core.py --suite spray
+python -m unittest cloud.test_robot_server
+python firmware/remote_control/tools/build_stm32_iap.py --wheel-mode pid
+python firmware/remote_control/tools/build_integrated.py --profile pcb_v2 --camera-topology stm32-hub
+```
+
+STM32 使用 Keil ARM Compiler 5 与 ST HAL/CMSIS。ESP32 使用 ESP-IDF 5.4.2 与 Arduino-ESP32 3.2.1。云端测试依赖见 [cloud/requirements.txt](cloud/requirements.txt)。按[第三方依赖说明](firmware/sensor_test/SOURCES.md)和 [OTA 指南](cloud/OTA_GUIDE.md)准备工具并查找固件输出。设备专用固件和凭据保存在仓库之外。
+
+## 项目文件
+
+| 分类 | 入口 |
+| --- | --- |
+| 固件与板型配置 | [固件](firmware/README.md) · [GPIO 配置源](firmware/board_profiles/pinmaps.json) |
+| PCB 与物料表 | [PCB 发布目录](hardware/pcb/README.md) |
+| CAD 与打印件 | [机械文件](hardware/mechanical/README.md) |
+| 云端部署与软件 | [云端服务](cloud/README.md) · [软件索引](software/README.md) |
+| 设计、历史与第三方材料 | [设计决策](docs/10-decisions.md) · [变更记录](CHANGELOG.md) · [第三方说明](THIRD_PARTY.md) |
+
+项目尚未指定许可证。

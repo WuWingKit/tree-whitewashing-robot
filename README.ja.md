@@ -1,0 +1,76 @@
+# 樹木白塗りロボット
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
+
+樹幹の周囲に白色の保護塗料を塗布する四輪ロボットです。車体の側面には、樹幹を囲むように開閉する噴霧アームと、そのアームを昇降させる垂直スライドがあります。V4.2 試作機では STM32F407 が車体を制御し、ESP32-S3 が Wi-Fi、カメラ画像の処理、操作画面を担当します。
+
+## 試作機と CAD
+
+| SolidWorks V21 アセンブリ | V4.2 実機 |
+| --- | --- |
+| ![V21 ロボット全体の等角 CAD ビュー](hardware/images/vehicle-v21-isometric.png) | ![噴霧アームを開いた試作機、昇降スライドと送液系統](hardware/images/vehicle-v42-prototype.jpg) |
+
+| V21 側面図 | 噴霧アームの機構 |
+| --- | --- |
+| ![V21 の後輪上方に取り付けた USB ハブ](hardware/images/vehicle-v21-side.png) | ![噴霧アームと歯車の CAD 詳細](hardware/images/gripper.png) |
+
+V21 側面図では、4 ポート USB ハブが後輪の上方に取り付けられています。アームの図は機構単体の詳細です。
+
+## 実機の状態
+
+V4.2 試作機は **2026-12-08** に 2 枚の制御基板を OTA で更新しました。ESP32 は **`0.7.29-dual-link-pid`**、STM32 は **スロット A、世代 7** の PID 版で起動を確認しています。ファームウェアのソースは [`87f7934`](https://github.com/WuWingKit/tree-whitewashing-robot/commit/87f7934) です。 [OTA とテレメトリの検証記録](firmware/remote_control/validation/20261208/dual_link_pid.json)
+
+| システム | 確認済みの状態 |
+| --- | --- |
+| 走行と四輪速度 PID | 手動走行は以前の試験で動作を確認しました。今回の更新後、STM32 は閉ループモードを報告し、停止時の四輪カウントはすべて 0 で故障フラグもありませんでした。車輪の方向確認と負荷をかけた PID 調整は今後の走行試験で行います。 |
+| カメラと画像認識 | 2 台のカメラを切り替えてライブ表示できます。現在の配線では 160 × 120 の MJPEG を確認しました。茶色領域の枠と横方向の中心判定は位置合わせの目安です。画像認識に基づく操舵や自動噴霧は今後の開発項目です。 |
+| ToF センサー 3 系統 | 各測定値の有効性と経過時間を報告します。3 倍レンジ設定を組み込んでおり、PVC や樹皮での有効測距範囲は現地で要校正です。 |
+| アーム、HU108 スライド、ポンプ | 以前の実機試験でローカル校正と単発の噴霧サイクルを試しました。STM32 は校正値を保存し、開始確認済みのサイクルを車上で実行します。電源再投入後や途中停止後は、作業者が下端基準を再確認します。 |
+| ポンプと撹拌機 | 操作画面から 2 系統の出力を個別に試験しました。 |
+
+## 試作機の操作
+
+| 接続方法 | 操作画面 |
+| --- | --- |
+| クラウド | [クラウドコンソール](https://robot.qianban.cloud/)にログインすると、車体操作、カメラプレビュー、噴霧試験、ESP32 または STM32 の OTA が利用できます。 |
+| ローカル Wi-Fi | ホットスポット `TreeRobotTest` に接続し、[ローカル操作画面](http://192.168.4.1/)または[ローカル噴霧試験](http://192.168.4.1/spray-bench/)を開きます。インターネット接続がなくても直接操作できます。 |
+
+両画面には実際の走行制御モード、毎秒のエンコーダーカウント、故障フラグが表示されます。接続を切り替える前には、操作中のセッションを停止してロックしてください。STM32 が開始を確認したサイクルは、ブラウザーとの通信が切れても車上で実行されます。アームを開く、スライドを下端へ移動する、アームを閉じる、噴霧しながら上昇する、上端でポンプを停止する、アームを開く、下端へ戻る、の順で動作します。
+
+[噴霧試験の校正](software/spray_bench/README.md) · [MD04 エンコーダー配線](firmware/remote_control/WIRING.md#5-md04-编码器接口与速度闭环) · [OTA ガイド](cloud/OTA_GUIDE.md)
+
+## システム構成
+
+- **STM32F407** は MD04 の 4 チャンネルを駆動し、エンコーダーで各車輪の速度を閉ループ制御します。3 台の ToF センサーを読み取り、噴霧サイクルを実行します。
+- **ESP32-S3** は Wi-Fi と STM32 の UART 通信を中継します。SPI 経由で JPEG を受信し、茶色領域にマークを描画して横方向の位置情報を報告します。カメラ 2 は作業側を撮影します。
+- **USB カメラ 2 台** はハブ経由で STM32 USB2 に接続され、操作画面からプレビューするカメラを選択できます。
+- **作業機構** は歯車駆動のアーム、HU108 駆動のスライド、タンク、ポンプ、撹拌機で構成されます。
+
+[画像認識の観測仕様と制約](cloud/README.md#色块识别打框与横向中心观测) · [V4.2 ピン配置](firmware/board_profiles/WIRING_PCB_V2.md) · [システム要件](docs/01-requirements.md)
+
+## ビルドと検証
+
+リポジトリのルートで、所定のツールチェーンを使って実行します。STM32 IAP の車輪制御モードは `off`、`feedback`、`pid` から選択できます。以下は実機で使用した STM32 PID 版の 2 スロットと、対応する ESP32 アプリをビルドする手順です。ビルド時に実機へ書き込むことはありません。
+
+```powershell
+python firmware/board_profiles/generate.py --check
+python firmware/remote_control/tools/test_core.py --suite wheel
+python firmware/remote_control/tools/test_core.py --suite spray
+python -m unittest cloud.test_robot_server
+python firmware/remote_control/tools/build_stm32_iap.py --wheel-mode pid
+python firmware/remote_control/tools/build_integrated.py --profile pcb_v2 --camera-topology stm32-hub
+```
+
+STM32 は Keil ARM Compiler 5 と ST HAL/CMSIS、ESP32 は ESP-IDF 5.4.2 と Arduino-ESP32 3.2.1 を使用します。クラウドのテスト依存関係は [cloud/requirements.txt](cloud/requirements.txt) にあります。[サードパーティー依存関係](firmware/sensor_test/SOURCES.md)と [OTA ガイド](cloud/OTA_GUIDE.md)に従ってツールを用意し、ビルド出力を確認してください。機器固有のバイナリーと認証情報はリポジトリの外で管理します。
+
+## プロジェクトファイル
+
+| 分類 | 参照先 |
+| --- | --- |
+| ファームウェアと基板設定 | [ファームウェア](firmware/README.md) · [GPIO 設定データ](firmware/board_profiles/pinmaps.json) |
+| PCB と部品表 | [PCB リリース](hardware/pcb/README.md) |
+| CAD と 3D プリント部品 | [機械設計ファイル](hardware/mechanical/README.md) |
+| クラウドとソフトウェア | [クラウドサービス](cloud/README.md) · [ソフトウェア一覧](software/README.md) |
+| 設計、履歴、サードパーティー資料 | [設計の判断記録](docs/10-decisions.md) · [変更履歴](CHANGELOG.md) · [サードパーティー資料](THIRD_PARTY.md) |
+
+プロジェクトのライセンスは未定です。

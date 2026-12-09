@@ -35,7 +35,7 @@ STM32 OTA 包内包含分别链接到 A、B 槽的应用，由 ESP32 选择空�
 
 ## 四、从源码构建及新板首次安装
 
-在仓库根目录运行以下命令。ESP32 使用 ESP-IDF 5.4.2、Arduino-ESP32 3.2.1 组件和固定版本的 UVC 源码。STM32 使用 Keil ARM Compiler 5。构建脚本可通过 `--help` 查看工具链路径参数。依赖版本见[构建资料](../firmware/sensor_test/SOURCES.md)和[仓库构建说明](../README.md#构建与验证)。
+在仓库根目录运行以下命令。ESP32 使用 ESP-IDF 5.4.2、Arduino-ESP32 3.2.1 组件和固定版本的 UVC 源码。STM32 使用 Keil ARM Compiler 5。构建脚本可通过 `--help` 查看工具链路径参数。依赖版本见[构建资料](../firmware/sensor_test/SOURCES.md)和[仓库构建说明](../README.zh-CN.md#构建与验证)。
 
 ```powershell
 python firmware/remote_control/tools/prepare.py --keil-only
