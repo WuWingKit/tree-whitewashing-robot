@@ -2,6 +2,8 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
+[![ESP-IDF 5.4.2](hardware/images/badges/esp-idf.svg)](firmware/remote_control/INTEGRATED.md) [![Arduino-ESP32 3.2.1](hardware/images/badges/arduino-esp32.svg)](firmware/remote_control/INTEGRATED.md) [![Arm Compiler 5](hardware/images/badges/arm-compiler.svg)](firmware/remote_control/README.md) [![STM32F4 DFP 2.11.0](hardware/images/badges/stm32f4-dfp.svg)](firmware/remote_control/stm32/RemoteControl.uvprojx) [![Flask 3.1.2](hardware/images/badges/flask.svg)](cloud/requirements.txt) [![Gunicorn 23.0.0](hardware/images/badges/gunicorn.svg)](cloud/requirements.txt)
+
 A four-wheel robot for applying a white protective coating around tree trunks. A side-mounted spray arm opens around the trunk and travels along a vertical slide. The V4.2 prototype uses an STM32F407 for vehicle control and an ESP32-S3 for Wi-Fi, camera processing, and the operator interface.
 
 ## Prototype and CAD
@@ -15,6 +17,25 @@ A four-wheel robot for applying a white protective coating around tree trunks. A
 | ![V21 side view showing the lower-deck USB hub](hardware/images/vehicle-v21-side.png) | ![CAD detail of the articulated spray arm and gears](hardware/images/gripper.png) |
 
 The V21 side view shows the four-port USB hub installed above the rear wheel. The spray arm image is a separate mechanism detail.
+
+## Camera and ToF coverage
+
+The CAD studies show the 90° front camera, the 70° right-side working camera, and the three ToF sensors. The working ToF moves with the slide. The front and rear auxiliary ToF sensors stay on the chassis and measure toward the working side.
+
+![CAD top view showing the fields of view of the front and working cameras](hardware/images/sensors/camera-fields.en.png)
+
+![CAD rear view showing the working ToF field of view and range bands](hardware/images/sensors/working-tof-range.en.png)
+
+<details>
+<summary>PVC alignment and auxiliary ToF geometry</summary>
+
+![CAD detail of the spray ring and the test distance bands for 25 mm and 32 mm PVC tubes](hardware/images/sensors/pvc-alignment.en.png)
+
+![CAD top view showing the front and rear auxiliary ToF beams and the order in which a tube passes them](hardware/images/sensors/auxiliary-tof.en.png)
+
+</details>
+
+The field-of-view dimensions and PVC alignment bands are CAD estimates. The extended 100–500 mm band is a test range. Confirm the usable distance and valid reading rate with the actual targets and lighting.
 
 ## Current vehicle status
 

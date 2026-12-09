@@ -2,6 +2,8 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
+[![ESP-IDF 5.4.2](hardware/images/badges/esp-idf.svg)](firmware/remote_control/INTEGRATED.md) [![Arduino-ESP32 3.2.1](hardware/images/badges/arduino-esp32.svg)](firmware/remote_control/INTEGRATED.md) [![Arm Compiler 5](hardware/images/badges/arm-compiler.svg)](firmware/remote_control/README.md) [![STM32F4 DFP 2.11.0](hardware/images/badges/stm32f4-dfp.svg)](firmware/remote_control/stm32/RemoteControl.uvprojx) [![Flask 3.1.2](hardware/images/badges/flask.svg)](cloud/requirements.txt) [![Gunicorn 23.0.0](hardware/images/badges/gunicorn.svg)](cloud/requirements.txt)
+
 樹幹の周囲に白色の保護塗料を塗布する四輪ロボットです。車体の側面には、樹幹を囲むように開閉する噴霧アームと、そのアームを昇降させる垂直スライドがあります。V4.2 試作機では STM32F407 が車体を制御し、ESP32-S3 が Wi-Fi、カメラ画像の処理、操作画面を担当します。
 
 ## 試作機と CAD
@@ -15,6 +17,25 @@
 | ![V21 の後輪上方に取り付けた USB ハブ](hardware/images/vehicle-v21-side.png) | ![噴霧アームと歯車の CAD 詳細](hardware/images/gripper.png) |
 
 V21 側面図では、4 ポート USB ハブが後輪の上方に取り付けられています。アームの図は機構単体の詳細です。
+
+## カメラの視野と ToF の測距範囲
+
+CAD 図は、90° の前方カメラ、70° の右側作業用カメラ、3 台の ToF センサーの配置を示します。作業用 ToF はスライドに合わせて昇降します。前後の補助 ToF は車体に固定され、どちらも作業側を測距します。
+
+![前方カメラと作業用カメラの視野を示す車両の CAD 平面図](hardware/images/sensors/camera-fields.ja.png)
+
+![作業用 ToF の視野と測距範囲を示す車両の CAD 背面図](hardware/images/sensors/working-tof-range.ja.png)
+
+<details>
+<summary>PVC 管の位置合わせと前後補助 ToF の配置</summary>
+
+![噴霧リングの CAD 詳細と、外径 25 mm および 32 mm の PVC 管に対する試験用の位置合わせ範囲](hardware/images/sensors/pvc-alignment.ja.png)
+
+![前後の補助 ToF の視野と管の通過順を示す車両の CAD 平面図](hardware/images/sensors/auxiliary-tof.ja.png)
+
+</details>
+
+視野の寸法と PVC 管の位置合わせ範囲は CAD に基づく推定値です。100–500 mm は拡張試験範囲です。実際の対象物と照明条件で、有効な測距距離と測定成功率を確認します。
 
 ## 実機の状態
 

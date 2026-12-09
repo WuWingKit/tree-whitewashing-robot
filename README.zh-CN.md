@@ -2,6 +2,8 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
+[![ESP-IDF 5.4.2](hardware/images/badges/esp-idf.svg)](firmware/remote_control/INTEGRATED.md) [![Arduino-ESP32 3.2.1](hardware/images/badges/arduino-esp32.svg)](firmware/remote_control/INTEGRATED.md) [![Arm Compiler 5](hardware/images/badges/arm-compiler.svg)](firmware/remote_control/README.md) [![STM32F4 DFP 2.11.0](hardware/images/badges/stm32f4-dfp.svg)](firmware/remote_control/stm32/RemoteControl.uvprojx) [![Flask 3.1.2](hardware/images/badges/flask.svg)](cloud/requirements.txt) [![Gunicorn 23.0.0](hardware/images/badges/gunicorn.svg)](cloud/requirements.txt)
+
 用于在树干周围涂覆白色保护层的四轮机器人。侧置环臂可在树干周围开合，并沿竖直滑台升降。V4.2 样车使用 STM32F407 控制整车，由 ESP32-S3 负责 Wi-Fi、相机画面处理和操作界面。
 
 ## 实物与 CAD
@@ -15,6 +17,25 @@
 | ![V21 下层后轮上方的 USB 集线器安装位置](hardware/images/vehicle-v21-side.png) | ![喷涂环臂和齿轮机构的 CAD 细节](hardware/images/gripper.png) |
 
 V21 侧视图显示四口 USB 集线器装在后轮上方。环臂图为单独的机构细节。
+
+## 相机视场与 ToF 测距
+
+CAD 图展示了 90° 车头相机、70° 右侧作业相机和三只 ToF 传感器。作业 ToF 随滑台升降。前后两只辅助 ToF 固定在底盘上，均朝作业侧测距。
+
+![整车 CAD 俯视图，标出车头相机和作业相机视场](hardware/images/sensors/camera-fields.zh-CN.png)
+
+![整车 CAD 后视图，标出作业 ToF 的视场和量程区间](hardware/images/sensors/working-tof-range.zh-CN.png)
+
+<details>
+<summary>PVC 管对位与前后辅助 ToF 几何</summary>
+
+![环臂 CAD 局部图，标出外径 25 mm 和 32 mm PVC 管的试验对位范围](hardware/images/sensors/pvc-alignment.zh-CN.png)
+
+![整车 CAD 俯视图，标出前后辅助 ToF 的波束以及管子经过的顺序](hardware/images/sensors/auxiliary-tof.zh-CN.png)
+
+</details>
+
+视场尺寸和 PVC 对位区间来自 CAD 计算。100–500 mm 为扩展试测区间，有效距离和有效读数比例需用实际目标在实际光照下验证。
 
 ## 当前实车状态
 

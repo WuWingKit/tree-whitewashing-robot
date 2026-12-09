@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="127" height="20" viewBox="0 0 127 20" role="img" aria-label="STM32F4 DFP 2.11.0">
+  <title>STM32F4 DFP 2.11.0</title>
+  <clipPath id="badge"><rect width="127" height="20" rx="3"/></clipPath>
+  <g clip-path="url(#badge)">
+    <rect width="127" height="20" fill="#3e4650"/>
+    <rect x="83" width="44" height="20" fill="#245e9b"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana, Geneva, sans-serif" font-size="11">
+    <text x="41.5" y="14">STM32F4 DFP</text>
+    <text x="105" y="14">2.11.0</text>
+  </g>
+</svg>
