@@ -9,6 +9,7 @@
 #include "hotspot_internet.h"
 extern "C" {
 #include "camera_link_esp.h"
+#include "src/camera_link.h"
 #include "brown_vision.h"
 #include "src/brown_profile.h"
 }
@@ -219,6 +220,17 @@ void captureSnapshot() {
       ",\"horizontal_support_permille\":"+String(brown.horizontal_support)+
       ",\"clipped_horizontal\":"+(brown.clipped_horizontal?String("true"):String("false"))+
       ",\"clipped_vertical\":"+(brown.clipped_vertical?String("true"):String("false"))+"}";
+    report+=",\"image_processing\":{\"profile\":\"" CAMERA_IMAGE_PROFILE "\",\"display_only\":true,\"sensor_exposure_control\":false,\"temporal_filter\":false"+
+      String(",\"prepared\":")+(brown.image_prepared?"true":"false")+",\"encoded\":"+String(brown.display_encoded)+
+      ",\"source_width\":"+String(brown.source_width)+",\"source_height\":"+String(brown.source_height)+
+      ",\"processed_width\":"+String(brown.width)+",\"processed_height\":"+String(brown.height)+
+      ",\"source_white_clip_permille\":"+String(brown.image.white_clip_permille)+
+      ",\"source_channel_clip_permille\":"+String(brown.image.channel_clip_permille)+
+      ",\"source_mean_level\":"+String(brown.image.mean_level)+
+      ",\"denoised_permille\":"+String(brown.image.denoised_permille)+
+      ",\"highlight_compressed_permille\":"+String(brown.image.highlight_permille)+
+      ",\"jpeg_quality\":"+String(CAMERA_IMAGE_JPEG_QUALITY)+
+      ",\"cooperative_rows\":8,\"worker_core\":1,\"max_process_fps\":3}";
     const uint32_t centerNow=millis();
     const bool centerFresh=rc_visual_center_fresh(&brown.center,centerNow);
     report+=",\"visual_center\":{\"working_camera\":2,\"observation_only\":"+(String("true"))+
@@ -424,7 +436,9 @@ static void cloudTick(uint32_t now) {
         cameraAt=now;
         if (!token && !otaLocked && activeCamera.load()!=next.camera) {
             activeCamera.store(next.camera);
-            if (next.camera) cameras_select(next.camera-1,1);
+            /* Prefer the camera's advertised high profile. The STM32 keeps
+               its existing supported-mode fallback; never upscale pixels. */
+            if (next.camera) cameras_select(next.camera-1,CAMERA_QUALITY_HIGH);
             else cameras_stop();
         }
         if (!next.stale && (!authorized || token || sprayOwnsControl() || otaLocked || scanPending || !mcuLive() || mcuEstop || !next.grant ||

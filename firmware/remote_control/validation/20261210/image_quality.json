@@ -1,0 +1,78 @@
+{
+  "date": "2026-12-10",
+  "base_commit": "923adda28a176dd84286f28041d81ef36b8a8eab",
+  "candidate_version": "0.7.38-cloud-image-quality",
+  "scope": [
+    "spatial image denoise",
+    "display highlight compression",
+    "brown visible-region box and horizontal center observation"
+  ],
+  "excluded": [
+    "separate deep-brown-marker color experiment",
+    "transport reset diagnostics",
+    "new automatic movement or pump control"
+  ],
+  "image_processing": {
+    "profile": "edge-denoise-highlight-v1",
+    "jpeg_quality": 93,
+    "single_frame": true,
+    "detection_before_display_processing": true,
+    "hardware_exposure_control": false,
+    "restores_clipped_detail": false,
+    "requested_camera_profile": "high, existing supported-mode fallback retained",
+    "maximum_processed_size": [
+      320,
+      240
+    ],
+    "actual_received_source_size": [
+      160,
+      120
+    ],
+    "source_resolution_increase_verified": false
+  },
+  "brown_profile": "sample-block-20261210-v9",
+  "native_checks": {
+    "brown_detection": "passed",
+    "visual_center": "passed",
+    "camera_image": "passed",
+    "actual_jpeg_codec": "passed",
+    "private_reference_images": "passed",
+    "hand_negative_frames": 12,
+    "hand_false_positives": 0,
+    "reference_box_iou": 0.946,
+    "shadow_reference_iou": [
+      0.972,
+      0.99
+    ],
+    "shadow_center_span_pixels": [
+      1.0,
+      0.5
+    ]
+  },
+  "hardware_evidence": {
+    "esp32_cloud_ota_confirmed": true,
+    "image_processing_prepared_seen": true,
+    "stm32_reflashed": false,
+    "stm32_slot": "A",
+    "stm32_generation": 7,
+    "motion_commands_sent": false,
+    "server_deployed": false,
+    "wifi_network_changed": false,
+    "stream_stability_revalidated": false
+  },
+  "publication_checks": {
+    "image_algorithm_sources_match_flashed_build_cache": true,
+    "diagnostic_hooks_removed": true,
+    "clean_source_build": "passed",
+    "cleaned_binary_reflashed": false,
+    "private_photos_credentials_and_binaries_committed": false,
+    "clean_build_size_bytes": 1279648,
+    "ota_slot_size_bytes": 1310720
+  },
+  "limitations": [
+    "Color ranges are calibrated to the sample block, not a trained bark classifier.",
+    "Original resolution remains 160x120; browser enlargement adds no source detail.",
+    "Incomplete visible contours and centering confidence remain separate from rectangle color.",
+    "Native tests do not exercise the ROM JPEG decoder or establish stream stability."
+  ]
+}

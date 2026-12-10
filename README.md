@@ -41,6 +41,8 @@ The field-of-view dimensions and PVC alignment bands are CAD estimates. The exte
 
 The V4.2 vehicle was updated over the air on **2026-12-08**. The ESP32 reported **`0.7.29-dual-link-pid`**, and the STM32 confirmed the PID build in **slot A, generation 7**. The firmware source revision is [`87f7934`](https://github.com/WuWingKit/tree-whitewashing-robot/commit/87f7934). [OTA and telemetry verification](firmware/remote_control/validation/20261208/dual_link_pid.json)
 
+On **2026-12-10**, the ESP32 image-quality preview **`0.7.38-cloud-image-quality`** was confirmed through cloud OTA. The STM32 remains in **slot A, generation 7**. This update covers image processing and target overlays; it does not establish a new drive, spray-cycle, or stream-stability validation. [Image-quality validation](firmware/remote_control/validation/20261210/image_quality.json)
+
 | System | Verified status |
 | --- | --- |
 | Drive and wheel-speed PID | Manual driving worked in earlier tests. After the latest update, the STM32 reported closed-loop mode and all four encoder counters reported zero at rest with no fault flags. Wheel direction and PID tuning under load still require a driving test. |
@@ -48,6 +50,18 @@ The V4.2 vehicle was updated over the air on **2026-12-08**. The ESP32 reported 
 | Three ToF modules | The firmware reports validity and age for each reading. The 3× range configuration is included. The usable range on PVC and tree surfaces still requires field calibration. |
 | Spray arm, HU108 slide and pump | Local calibration and a single spray cycle were tried on the vehicle in earlier tests. The STM32 stores calibration and runs the confirmed cycle locally. The operator re-establishes the bottom reference after a power restart or interrupted cycle. |
 | Pump and mixer | Both outputs were tested separately from the operator page. |
+
+## Camera image quality preview
+
+`0.7.38-cloud-image-quality` restores brown-target overlays with an edge-preserving spatial denoiser, gentle highlight compression, and JPEG quality 93. Detection runs on the decoded source before display processing, so tone mapping does not change the color measurements. The color profile covers the current sample block in bright light and shade; it is not a trained tree-trunk model.
+
+The green rectangle encloses the detected visible region. A white cross marks its bounding-box center; the magenta dot marks the mask centroid. Camera 2 also shows the image's horizontal midpoint as a dashed line. Confidence and the centering decision remain separate from the green rectangle. Cropped or occluded parts are not reconstructed, and these observations do not start motion or spraying.
+
+Region cleanup removes narrow color attachments. A diffuse region must retain at least 85% of its observed area during refinement. This rejects severe shape changes, including the tested hand-only case. The separate dark-brown-marker experiment is not included.
+
+The firmware requests the camera's high-quality profile and processes up to 320 × 240 pixels. The latest received source frames are still **160 × 120**; enlarging the browser preview adds no source detail. Highlight compression is display processing, not hardware exposure control, and cannot restore clipped detail. Higher source resolution and stream stability remain separate work.
+
+Offline checks: `python firmware/remote_control/tools/test_core.py --suite camera-image` and `python firmware/remote_control/tools/test_brown_codec.py`. Private reference images and device-specific binaries are not committed.
 
 ## Operate the prototype
 

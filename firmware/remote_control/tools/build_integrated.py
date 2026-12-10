@@ -71,7 +71,7 @@ def main():
     for name in ['RemoteControl.ino', 'ota_boot.cpp', 'ota_support.h', 'ota_config.h', 'ota_ui.h', 'web_ui.h', 'bench_ui.h', 'sensor_support.h', 'upper_support.h', 'spray_support.h', 'robot_pinmap.h']:
         shutil.copy2(sketch / name, args.work / 'main' / ('RemoteControl.cpp' if name.endswith('.ino') else name))
     shutil.copytree(sketch / 'src', args.work / 'main/src', dirs_exist_ok=True)
-    for name in ['camera_link.c', 'camera_link.h', 'brown_detection.c', 'brown_detection.h', 'brown_profile.h', 'rc_visual_center.c', 'rc_visual_center.h']:
+    for name in ['camera_link.c', 'camera_link.h', 'brown_detection.c', 'brown_detection.h', 'brown_profile.h', 'rc_visual_center.c', 'rc_visual_center.h', 'camera_image.c', 'camera_image.h']:
         shutil.copy2(ROOT / 'common' / name, args.work / 'main/src' / name)
     shutil.copy2(ROOT / 'common/stm32_ota.h', args.work / 'main/stm32_ota.h')
     sensor = ROOT.parent / 'sensor_test/esp32/main'

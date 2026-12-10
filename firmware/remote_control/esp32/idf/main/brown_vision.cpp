@@ -1,5 +1,6 @@
 #include "brown_vision.h"
 #include "brown_detection.h"
+#include "camera_image.h"
 #include "esp32s3/rom/tjpgd.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -15,7 +16,7 @@ namespace {
 constexpr size_t pixels=320u*240u,max_jpeg=60u*1024u;
 uint8_t *rgb,*mask,*temporary,*encoded,*work;
 uint32_t *queue;
-portMUX_TYPE stats_lock=portMUX_INITIALIZER_UNLOCKED;
+SemaphoreHandle_t stats_lock;
 brown_vision_stats_t stats{};
 brown_confirmation_t confirmation{};
 rc_visual_center_t center{};
@@ -64,8 +65,9 @@ bool allocate() {
 }
 void record(brown_vision_stats_t value) {
     value.center=center;
-    portENTER_CRITICAL(&stats_lock);stats=value;portEXIT_CRITICAL(&stats_lock);
+    xSemaphoreTake(stats_lock,portMAX_DELAY);stats=value;xSemaphoreGive(stats_lock);
 }
+void yield_image(void *) { vTaskDelay(pdMS_TO_TICKS(1)); }
 void invalidate_center() {center.valid=false;center.streak=0;}
 void draw_reference(unsigned w,unsigned h,bool centered) {
     for(unsigned y=0;y<h;y++) {
@@ -77,7 +79,8 @@ void draw_reference(unsigned w,unsigned h,bool centered) {
 }
 extern "C" void brown_vision_stats(brown_vision_stats_t *out) {
     if(!out)return;
-    portENTER_CRITICAL(&stats_lock);*out=stats;portEXIT_CRITICAL(&stats_lock);
+    if(!stats_lock){*out={};return;}
+    xSemaphoreTake(stats_lock,portMAX_DELAY);*out=stats;xSemaphoreGive(stats_lock);
 }
 extern "C" bool brown_vision_annotate(uint8_t *jpeg,size_t *length,size_t capacity,unsigned slot,uint32_t sequence,uint32_t source_age_ms) {
     if(!jpeg||!length||!*length||*length>capacity||slot>1)return false;
@@ -88,6 +91,8 @@ extern "C" bool brown_vision_annotate(uint8_t *jpeg,size_t *length,size_t capaci
     next.centroid_x_q8=next.centroid_y_q8=0;next.boundary_support=0;
     next.reliable=false;next.ambiguous=false;next.incomplete=0;
     next.horizontal_support=0;next.horizontal_reliable=false;next.clipped_horizontal=next.clipped_vertical=false;
+    next.image={};next.image_prepared=false;
+    next.width=next.height=next.source_width=next.source_height=0;
     if(!allocate()){invalidate_center();next.allocation_errors++;record(next);return false;}
     Decode context{jpeg,*length,0,0,0};JDEC decoder{};
     JRESULT error=jd_prepare(&decoder,input,work,8192,&context);
@@ -99,6 +104,7 @@ extern "C" bool brown_vision_annotate(uint8_t *jpeg,size_t *length,size_t capaci
         else error=jd_decomp(&decoder,output,(BYTE)scale);
     }
     if(error!=JDR_OK){invalidate_center();next.decode_errors++;record(next);return false;}
+    next.source_width=decoder.width;next.source_height=decoder.height;
     next.width=(uint16_t)context.width;next.height=(uint16_t)context.height;
     brown_result_t found{};
     if(!brown_detect(rgb,context.width,context.height,true,mask,temporary,queue,pixels,&found)) {
@@ -108,6 +114,13 @@ extern "C" bool brown_vision_annotate(uint8_t *jpeg,size_t *length,size_t capaci
     rc_visual_center_observe(&center,&found,context.width,context.height,slot+1u,sequence,start-source_age_ms);
     next.processed++;next.candidates=(uint8_t)found.count;next.ambiguous=found.ambiguous;
     if(found.ambiguous)next.incomplete=BROWN_INCOMPLETE_AMBIGUOUS;
+    /* Detection has finished using queue. Reuse its 4 bytes/pixel as 3-byte
+       display scratch, with no extra PSRAM or frame-history allocation. */
+    next.image_prepared=camera_image_prepare_sliced(rgb,context.width,context.height,
+        reinterpret_cast<uint8_t*>(queue),pixels*sizeof(uint32_t),&next.image,yield_image,nullptr);
+    /* Keep the display's horizontal-center reference visible even before a
+       target is found. Both detection and center decisions already finished. */
+    if(slot==1u)draw_reference(context.width,context.height,rc_visual_centered(&center,start));
     bool ok=true;
     if(found.count && !found.ambiguous) {
         next.x=found.boxes[0].x;next.y=found.boxes[0].y;next.w=found.boxes[0].w;next.h=found.boxes[0].h;
@@ -115,16 +128,23 @@ extern "C" bool brown_vision_annotate(uint8_t *jpeg,size_t *length,size_t capaci
         next.reliable=found.boxes[0].reliable;next.incomplete=found.boxes[0].incomplete;next.boundary_support=found.boxes[0].boundary_support;
         next.horizontal_support=found.boxes[0].horizontal_support;next.horizontal_reliable=found.boxes[0].horizontal_reliable;
         next.clipped_horizontal=found.boxes[0].clipped_horizontal;next.clipped_vertical=found.boxes[0].clipped_vertical;
-        if(slot==1u)draw_reference(context.width,context.height,rc_visual_centered(&center,start));
         brown_draw(rgb,context.width,context.height,&found,mask);
-        Stream stream;jpge::params parameters;parameters.m_quality=85;parameters.m_subsampling=jpge::H1V1;
+    }
+    /* Improve selected-camera video even when no target is found. Single
+       generation of encoding after processing AND drawing; bounded output. */
+    if(next.image_prepared || (found.count && !found.ambiguous)) {
+        Stream stream;jpge::params parameters;parameters.m_quality=CAMERA_IMAGE_JPEG_QUALITY;parameters.m_subsampling=jpge::H1V1;
         jpge::jpeg_encoder encoder;
         ok=encoder.init(&stream,(int)context.width,(int)context.height,3,parameters);
-        for(unsigned y=0;ok && y<context.height;y++)ok=encoder.process_scanline(rgb+3u*y*context.width);
+        for(unsigned y=0;ok && y<context.height;y++) {
+            ok=encoder.process_scanline(rgb+3u*y*context.width);
+            if((y+1u)%8u==0u)yield_image(nullptr);
+        }
         if(ok)ok=encoder.process_scanline(nullptr);
         encoder.deinit();
         if(ok && stream.length<=capacity && stream.length>4) {
-            memcpy(jpeg,encoded,stream.length);*length=stream.length;next.annotated++;
+            memcpy(jpeg,encoded,stream.length);*length=stream.length;next.display_encoded++;
+            if(found.count && !found.ambiguous)next.annotated++;
         } else {invalidate_center();next.encode_errors++;ok=false;}
     }
     next.process_ms=(uint32_t)(esp_timer_get_time()/1000)-start;record(next);return ok;
@@ -133,13 +153,17 @@ namespace {
 void vision_worker(void *) {
     unsigned previous_camera=0;uint32_t previous_sequence=0;bool seen=false;
     for(;;) {
+        const TickType_t cycle_start=xTaskGetTickCount();
         const unsigned camera=requested_camera.load();
         if(camera!=previous_camera) {
             previous_camera=camera;seen=false;center={};confirmation={};
             brown_vision_stats_t next{};brown_vision_stats(&next);
             next.camera=(uint8_t)camera;next.candidates=0;next.reliable=false;next.ambiguous=false;
             next.horizontal_reliable=false;next.horizontal_support=0;next.clipped_horizontal=next.clipped_vertical=false;
-            next.x=next.y=next.w=next.h=0;record(next);
+            next.x=next.y=next.w=next.h=0;
+            next.image={};next.image_prepared=false;
+            next.width=next.height=next.source_width=next.source_height=0;
+            next.last_frame=0;next.last_at_ms=(uint32_t)(esp_timer_get_time()/1000);record(next);
             xSemaphoreTake(image_lock,portMAX_DELAY);latest_length=0;xSemaphoreGive(image_lock);
         }
         if(camera) {
@@ -157,17 +181,23 @@ void vision_worker(void *) {
                 }
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(20));
+        /* Bound CPU/PSRAM work; always consume the most recent source, never
+           build a frame queue. Network and motor service keep their priorities. */
+        const TickType_t elapsed=xTaskGetTickCount()-cycle_start;
+        const TickType_t period=pdMS_TO_TICKS(camera?333u:20u);
+        vTaskDelay(elapsed<period?period-elapsed:pdMS_TO_TICKS(20));
     }
 }
 }
 extern "C" bool brown_vision_start(void) {
     if(worker_started)return true;
+    if(!stats_lock)stats_lock=xSemaphoreCreateMutex();
+    if(!stats_lock)return false;
     worker_input=(uint8_t*)heap_caps_malloc(max_jpeg,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     latest_jpeg=(uint8_t*)heap_caps_malloc(max_jpeg,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     image_lock=xSemaphoreCreateMutex();
     if(worker_input && latest_jpeg && image_lock &&
-       xTaskCreatePinnedToCore(vision_worker,"local_vision",8192,nullptr,1,nullptr,0)==pdPASS) {
+       xTaskCreatePinnedToCore(vision_worker,"local_vision",8192,nullptr,1,nullptr,1)==pdPASS) {
         worker_started=true;return true;
     }
     if(image_lock){vSemaphoreDelete(image_lock);image_lock=nullptr;}

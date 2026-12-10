@@ -23,9 +23,11 @@ compiler=next((vs/'VC/Tools/MSVC').glob('*/bin/Hostx64/x64/cl.exe'))
 vendor=ROOT/'esp32/idf/main/third_party/jpge'
 subprocess.run([str(compiler),'/nologo','/TC','/std:c11','/W4','/WX','/c','/I'+str(ROOT/'common'),
                 str(ROOT/'common/brown_detection.c'),'/Fo:'+str(out/'brown.obj')],cwd=out,env=env,check=True)
+subprocess.run([str(compiler),'/nologo','/TC','/std:c11','/W4','/WX','/c','/I'+str(ROOT/'common'),
+                str(ROOT/'common/camera_image.c'),'/Fo:'+str(out/'camera_image.obj')],cwd=out,env=env,check=True)
 subprocess.run([str(compiler),'/nologo','/std:c++17','/EHsc','/W3','/D_CRT_SECURE_NO_WARNINGS',
                 '/I'+str(out),'/I'+str(ROOT/'common'),'/I'+str(vendor),str(ROOT/'tests/test_brown_jpeg.cpp'),
-                str(vendor/'jpge.cpp'),str(out/'brown.obj'),'/Fe:'+str(out/'test_codec.exe')],cwd=out,env=env,check=True)
+                str(vendor/'jpge.cpp'),str(out/'brown.obj'),str(out/'camera_image.obj'),'/Fe:'+str(out/'test_codec.exe')],cwd=out,env=env,check=True)
 args=[str(out/'test_codec.exe'),str(out)]
 reference=out.parent/'calibration/brown-reference-raw.jpg'
 if reference.exists():

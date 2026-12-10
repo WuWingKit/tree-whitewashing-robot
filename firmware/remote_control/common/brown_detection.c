@@ -1,6 +1,13 @@
 #include "brown_detection.h"
 #include "brown_profile.h"
 #include <string.h>
+#ifdef ESP_PLATFORM
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#define BROWN_YIELD() vTaskDelay(pdMS_TO_TICKS(1))
+#else
+#define BROWN_YIELD() ((void)0)
+#endif
 
 static void hsv_at(const uint8_t *p,bool swap,int *hue,int *saturation,int *value) {
     int r=p[swap?2:0],g=p[1],b=p[swap?0:2];
@@ -17,20 +24,30 @@ static void hsv_at(const uint8_t *p,bool swap,int *hue,int *saturation,int *valu
 }
 static bool is_seed(const uint8_t *p,bool swap) {
     int h,s,v;hsv_at(p,swap,&h,&s,&v);
-    return h>=BROWN_SEED_H_MIN && h<=BROWN_H_MAX && s>=BROWN_S_MIN && s<=BROWN_S_MAX && v>=BROWN_V_MIN;
+    return (h>=BROWN_SEED_H_MIN && h<=BROWN_H_MAX && s>=BROWN_S_MIN && s<=BROWN_S_MAX && v>=BROWN_V_MIN) ||
+        (h>=BROWN_PALE_H_MIN && h<=BROWN_H_MAX && s>=BROWN_PALE_S_MIN && s<=BROWN_PALE_S_MAX && v>=BROWN_PALE_V_MIN) ||
+        (h>=BROWN_H_MIN && h<=BROWN_SHADE_H_MAX && s>=BROWN_SHADE_S_MIN && s<=BROWN_SHADE_S_MAX && v>=BROWN_V_MIN && v<=BROWN_SHADE_V_MAX);
 }
 static void morph(const uint8_t *in,uint8_t *out,unsigned w,unsigned h,bool dilate) {
     unsigned x,y;
     memset(out,0,(size_t)w*h);
-    for(y=1;y+1<h;y++)for(x=1;x+1<w;x++) {
+    for(y=1;y+1<h;y++) { for(x=1;x+1<w;x++) {
         size_t i=(size_t)y*w+x;
         unsigned sum=in[i-w-1]+in[i-w]+in[i-w+1]+in[i-1]+in[i]+in[i+1]+in[i+w-1]+in[i+w]+in[i+w+1];
         out[i]=(uint8_t)(dilate?sum>0:sum==9);
-    }
+    } if((y&7u)==7u)BROWN_YIELD(); }
+}
+static void clean_seed(uint8_t *mask,uint8_t *tmp,unsigned w,unsigned h) {
+    /* A radius-two opening separates narrow skin/color bridges before
+       connected-component selection. Preserve distinct target components. */
+    morph(mask,tmp,w,h,false);morph(tmp,mask,w,h,false);
+    morph(mask,tmp,w,h,true);morph(tmp,mask,w,h,true);
+    morph(mask,tmp,w,h,true);morph(tmp,mask,w,h,false);
 }
 static uint32_t flood(uint8_t *plane,unsigned w,unsigned h,uint32_t start,uint32_t *queue) {
     uint32_t head=0,tail=1;queue[0]=start;plane[start]=0;
     while(head<tail) {
+        if((head&1023u)==1023u)BROWN_YIELD();
         uint32_t at=queue[head++],x=at%w,y=at/w;
 #define BROWN_ADD(n) do {uint32_t next=(n);if(plane[next]){plane[next]=0;queue[tail++]=next;}} while(0)
         if(x)BROWN_ADD(at-1u);
@@ -99,11 +116,11 @@ static uint16_t horizontal_support(const uint8_t *rgb,const uint8_t *mask,unsign
 }
 static void eroded_core(const uint8_t *mask,uint8_t *out,unsigned w,unsigned h,unsigned radius) {
     unsigned x,y,xx,yy;memset(out,0,(size_t)w*h);
-    for(y=radius;y+radius<h;y++)for(x=radius;x+radius<w;x++) {
+    for(y=radius;y+radius<h;y++) { for(x=radius;x+radius<w;x++) {
         bool inside=true;
         for(yy=y-radius;inside && yy<=y+radius;yy++)for(xx=x-radius;xx<=x+radius;xx++)if(!mask[(size_t)yy*w+xx]){inside=false;break;}
         out[(size_t)y*w+x]=(uint8_t)inside;
-    }
+    } if((y&7u)==7u)BROWN_YIELD(); }
 }
 static void coherent_region(uint8_t *mask,uint8_t *tmp,uint32_t *queue,unsigned w,unsigned h,unsigned radius) {
     uint32_t best=0,best_start=0,n;size_t i;unsigned x,y,xx,yy;
@@ -166,9 +183,8 @@ bool brown_detect(const uint8_t *rgb,unsigned w,unsigned h,bool swap,uint8_t *ma
     count=(size_t)w*h;
     if(count>capacity)return false;
     memset(result,0,sizeof *result);
-    for(i=0;i<count;i++)mask[i]=(uint8_t)is_seed(rgb+3*i,swap);
-    morph(mask,tmp,w,h,false);morph(tmp,mask,w,h,true);
-    morph(mask,tmp,w,h,true);morph(tmp,mask,w,h,false);
+    for(i=0;i<count;i++) {mask[i]=(uint8_t)is_seed(rgb+3*i,swap);if((i&1023u)==1023u)BROWN_YIELD();}
+    clean_seed(mask,tmp,w,h);
     memcpy(tmp,mask,count);
     for(i=0;i<count;i++)if(tmp[i]) {
         brown_box_t box;seed_t candidate;unsigned insert=0,j,valid=0,hs=0,ss=0;
@@ -195,12 +211,17 @@ bool brown_detect(const uint8_t *rgb,unsigned w,unsigned h,bool swap,uint8_t *ma
         int slow=(int)seed->saturation-18,shigh=(int)seed->saturation+18;
         brown_box_t box;uint8_t reason=0;
         if(hlow<BROWN_H_MIN)hlow=BROWN_H_MIN;
-        if(hhigh>32)hhigh=32;
+        if(hhigh>BROWN_H_MAX+4)hhigh=BROWN_H_MAX+4;
         if(slow<12)slow=12;
         if(shigh>130)shigh=130;
         for(i=0;i<count;i++){int hh,s,v;hsv_at(rgb+3*i,swap,&hh,&s,&v);tmp[i]=(uint8_t)(mask[i]||(hh>=hlow&&hh<=hhigh&&s>=slow&&s<=shigh&&v>=BROWN_SUPPORT_V_MIN));}
         n=flood(tmp,w,h,seed->seed,queue);box=measure(queue,n,w,h);
-        if(n*100u>=(uint32_t)box.w*box.h*65u || seed->box.pixels*100u>=(uint32_t)seed->box.w*seed->box.h*65u) {
+        const uint32_t grown_pixels=n;
+        const bool initially_coherent=n*100u>=(uint32_t)box.w*box.h*65u ||
+            seed->box.pixels*100u>=(uint32_t)seed->box.w*seed->box.h*65u;
+        /* Trim narrow attachments before judging the region's rectangular
+           fill. A hand attachment is exactly what can lower that fill. */
+        {
             unsigned radius=w/80u;if(radius<1u)radius=1u;
             if(radius>(unsigned)box.w/6u)radius=(unsigned)box.w/6u;
             if(radius>(unsigned)box.h/6u)radius=(unsigned)box.h/6u;
@@ -210,6 +231,11 @@ bool brown_detect(const uint8_t *rgb,unsigned w,unsigned h,bool swap,uint8_t *ma
             n=0;for(i=0;i<count;i++)if(mask[i])queue[n++]=(uint32_t)i;
             box=measure(queue,n,w,h);
         }
+        /* A diffuse region must retain its observed mass: trimming fingers
+           down to a small regular palm must not manufacture a target. */
+        if(!initially_coherent && n*100u<grown_pixels*85u) {
+            memset(mask,0,count);return true;
+        }
         if(n*100u<(uint32_t)box.w*box.h*BROWN_MIN_FILL_PERCENT)reason|=BROWN_INCOMPLETE_SHAPE;
         if(n*2u>seed->box.pixels*5u||n*100u>count*55u)reason|=BROWN_INCOMPLETE_GROWTH;
         if(reason) {
@@ -217,7 +243,7 @@ bool brown_detect(const uint8_t *rgb,unsigned w,unsigned h,bool swap,uint8_t *ma
              * regions are rejected instead of getting an invented full box. */
             if(seed->box.pixels*100u<(uint32_t)seed->box.w*seed->box.h*BROWN_MIN_FILL_PERCENT){memset(mask,0,count);return true;}
             for(i=0;i<count;i++)mask[i]=(uint8_t)is_seed(rgb+3*i,swap);
-            morph(mask,tmp,w,h,false);morph(tmp,mask,w,h,true);morph(mask,tmp,w,h,true);morph(tmp,mask,w,h,false);
+            clean_seed(mask,tmp,w,h);
             memcpy(tmp,mask,count);n=flood(tmp,w,h,seed->seed,queue);box=measure(queue,n,w,h);
         }
         memset(mask,0,count);for(j=0;j<n;j++)mask[queue[j]]=1;
@@ -290,9 +316,9 @@ void brown_draw(uint8_t *rgb,unsigned w,unsigned h,const brown_result_t *result,
             size_t at=(size_t)y*w+x;
             if(mask[at]&&(!mask[at-1]||!mask[at+1]||!mask[at-w]||!mask[at+w]))paint(rgb,w,h,x,y,r,g,blue);
         }
-        /* The frame's color describes horizontal localization, while the
-         * contour keeps its separate full-visible-boundary uncertainty. */
-        r=(uint8_t)(b->horizontal_reliable?0:255);g=(uint8_t)(b->horizontal_reliable?255:0);blue=r;
+        /* Green rectangle means a detected target. Confidence remains in the
+         * separate contour and telemetry; color must not change center logic. */
+        r=0;g=255;blue=0;
         for(t=0;t<2;t++) {
             for(x=b->x;x<(unsigned)b->x+b->w;x++) {paint(rgb,w,h,x,b->y+t,r,g,blue);paint(rgb,w,h,x,b->y+b->h-1u-t,r,g,blue);}
             for(y=b->y;y<(unsigned)b->y+b->h;y++) {paint(rgb,w,h,b->x+t,y,r,g,blue);paint(rgb,w,h,b->x+b->w-1u-t,y,r,g,blue);}
