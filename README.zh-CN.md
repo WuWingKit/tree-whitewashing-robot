@@ -39,7 +39,9 @@ CAD 图展示了 90° 车头相机、70° 右侧作业相机和三只 ToF 传感
 
 ## 当前实车状态
 
-**当前发布与实车确认版本：ESP32 `0.7.40-slide-limits`，STM32 四轮 PID，B 槽、第 8 代**（2026-12-12 云端 OTA 成功）。本次同步包含 PB7/PB4 上下限位方向保护、独立限位测试页、3600 Hz 一键全行程标定和 50%／75%／100% 工作行程选择，保留已保存的夹爪参数；ESP32 云端解析已支持操作码 20～22。**用户已确认手动限位测试通过，一键自动标定尚未完成实车验证**。仓库更新不等于服务器部署；尚未烧录的 0.7.41 首页相机预览及后续标定会话修改未包含在本版。[版本与固件摘要](firmware/remote_control/releases/v0.7.40/README.md) · [烧录记录](firmware/remote_control/validation/20261212/slide_limits_ota.json) · [限位测试步骤](software/spray_bench/README.md)
+**当前实车版本：ESP32 `0.7.43-lan-camera-net`**（2026-12-13 云端 OTA 确认），STM32 保持四轮 PID、B 槽、第 8 代。基于 `09a3abc` 保留 Wi-Fi 断线恢复，在 [小车热点首页](http://192.168.4.1/)加入「前相机／作业相机／停止预览」。修复双栈套接字把合法热点取图误判为 HTTP 403、页面一直等待新画面的问题。实测前相机 → 作业相机 → 前相机分别取得 **48／47／58 个新帧**，本次流畅档为 **160 × 120 MJPEG**；每次采集一路。刷新旧页面请按 **Ctrl＋F5**。本次没有修改 STM32、部署服务器或执行运动测试。[版本说明](firmware/remote_control/releases/v0.7.43/README.md) · [烧录与局域网验证](firmware/remote_control/validation/20261213/lan_camera_v0743.json)
+
+**2026-12-12 滑台限位快照：ESP32 `0.7.40-slide-limits`，STM32 四轮 PID，B 槽、第 8 代**（2026-12-12 云端 OTA 成功）。本次同步包含 PB7/PB4 上下限位方向保护、独立限位测试页、3600 Hz 一键全行程标定和 50%／75%／100% 工作行程选择，保留已保存的夹爪参数；ESP32 云端解析已支持操作码 20～22。**用户已确认手动限位测试通过，一键自动标定尚未完成实车验证**。仓库更新不等于服务器部署；该 0.7.40 快照不包含后续首页相机预览及标定会话修改。[版本与固件摘要](firmware/remote_control/releases/v0.7.40/README.md) · [烧录记录](firmware/remote_control/validation/20261212/slide_limits_ota.json) · [限位测试步骤](software/spray_bench/README.md)
 
 V4.2 样车已在 **2026-12-08** 完成双板 OTA。ESP32 回报 **`0.7.29-dual-link-pid`**，STM32 确认在 **A 槽、序号 7** 运行 PID 版。固件源码对应 [`87f7934`](https://github.com/WuWingKit/tree-whitewashing-robot/commit/87f7934)。 [OTA 与遥测验证记录](firmware/remote_control/validation/20261208/dual_link_pid.json)
 

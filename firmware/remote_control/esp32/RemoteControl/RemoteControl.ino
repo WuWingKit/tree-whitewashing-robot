@@ -211,6 +211,10 @@ void setup() {
   WiFi.mode(WIFI_AP);
   if(!WiFi.softAP(AP_SSID,AP_PASS,1,false,2)) {while(true) {sendFrame(RC_STOP);delay(100);}}
   server.on("/",HTTP_GET,[](){server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",WEB_UI);});
+  server.on("/camera-preview.js",HTTP_GET,[](){
+    server.sendHeader("Cache-Control","no-store");
+    server.send_P(200,"text/javascript; charset=utf-8",CAMERA_PREVIEW_JS);
+  });
   server.on("/spray-bench/",HTTP_GET,[](){
     server.sendHeader("Cache-Control","no-store");
     server.send_P(200,"text/html; charset=utf-8",BENCH_HTML);
@@ -314,6 +318,7 @@ static void receiveSTM() {
 }
 void loop() {
   receiveSTM();otaService();
+  sensorPreviewTick();
   uint32_t now=millis();
 #ifdef TREE_CAMERA_STM32_HUB
   cloudTick(now);

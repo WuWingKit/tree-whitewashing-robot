@@ -168,12 +168,15 @@ def configure_profile_targets(tree):
 def prepare_sketch():
     sketch = ROOT/"esp32/RemoteControl"
     (sketch/"src").mkdir(exist_ok=True)
-    for name in ["rc_protocol.c", "rc_protocol.h", "rc_ota_image.c", "rc_ota_image.h"]:
+    for name in ["rc_protocol.c", "rc_protocol.h", "rc_ota_image.c", "rc_ota_image.h", "rc_camera_access.h"]:
         shutil.copy2(ROOT/"common"/name, sketch/"src"/name)
     html = (sketch/"index.html").read_text(encoding="utf-8")
+    camera_preview = (sketch/"camera-preview.js").read_text(encoding="utf-8")
     assert ')RCWEB"' not in html
+    assert ')RCWEB"' not in camera_preview
     (sketch/"web_ui.h").write_text(
-        '#pragma once\n#include <pgmspace.h>\nstatic const char WEB_UI[] PROGMEM=R"RCWEB(\n'+html+'\n)RCWEB";\n', encoding="utf-8")
+        '#pragma once\n#include <pgmspace.h>\nstatic const char WEB_UI[] PROGMEM=R"RCWEB(\n'+html+'\n)RCWEB";\n'
+        'static const char CAMERA_PREVIEW_JS[] PROGMEM=R"RCWEB(\n'+camera_preview+'\n)RCWEB";\n', encoding="utf-8")
     html=(sketch/"ota.html").read_text(encoding="utf-8")
     assert ')RCOTA"' not in html
     (sketch/"ota_ui.h").write_text('#pragma once\n#include <pgmspace.h>\nstatic const char OTA_UI[] PROGMEM=R"RCOTA(\n'+html+'\n)RCOTA";\n',encoding="utf-8")

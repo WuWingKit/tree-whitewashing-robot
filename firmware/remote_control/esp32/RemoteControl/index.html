@@ -9,11 +9,30 @@ body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;padding:1
 .wheel-readings div{border-radius:7px;background:#f2f6f5;padding:8px 10px}
 .wheel-readings dt{font-size:.86rem;color:#405952}
 .wheel-readings dd{margin:3px 0 0;font-weight:600;font-variant-numeric:tabular-nums}
+.camera-preview{margin:16px 0;padding:16px;border-radius:9px;background:white}
+.camera-preview h2{margin:0 0 12px}.camera-select{display:flex;gap:8px;flex-wrap:wrap}
+.camera-select button{padding:9px 13px;font-size:16px}
+.camera-select [aria-pressed=true]{background:#176455;border-color:#176455;color:white}
+.camera-screen{margin-top:12px;aspect-ratio:4/3;max-height:52vh;background:#182330;border-radius:7px;display:grid;place-items:center;overflow:hidden;color:#e8eef5}
+.camera-screen img{width:100%;height:100%;object-fit:contain;min-height:0}
+.camera-screen [hidden]{display:none}
+.camera-preview p{margin:8px 0 0}
 
 </style>
 <h1>底盘与上装联合测试</h1>
 <p><a href="/update" target="_blank" rel="noopener">固件升级（OTA）</a> · <a href="/sensors" target="_blank" rel="noopener">摄像头与测距</a> · 当前版本 <span id="version">正在读取</span></p>
 <p>当前使用 TreeRobotTest 局域网直连。 <a href="/spray-bench/">打开喷涂台架</a> · <a href="https://robot.qianban.cloud/">打开云端控制台</a></p>
+<section class="camera-preview" aria-labelledby="cameraHeading">
+<h2 id="cameraHeading">实时摄像头</h2>
+<div class="camera-select">
+<button id="cameraFront" aria-pressed="false">前相机</button>
+<button id="cameraWork" aria-pressed="false">作业相机</button>
+<button id="cameraPause" disabled>停止预览</button>
+</div>
+<div class="camera-screen"><span id="cameraPlaceholder">选择一路摄像头</span><img id="cameraImage" alt="小车摄像头画面" hidden></div>
+<p id="cameraMessage" role="status">两路相机可在此切换。</p>
+</section>
+<script src="/camera-preview.js" defer></script>
 <p>先架空车轮核对方向。点击“启用遥控”，按住按钮或键盘运动，松开即停止输出。</p>
 <button id="arm">启用遥控</button> <button id="stop">停止并锁定（空格）</button>
 <p>占空比：<strong id="percent">20</strong>% <input id="speed" type="range" min="10" max="30" value="20" step="1"></p>

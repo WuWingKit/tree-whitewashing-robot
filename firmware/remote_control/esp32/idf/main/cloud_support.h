@@ -209,7 +209,7 @@ void captureSnapshot() {
       ",\"stm32_generation\":"+String(stm32IapLive()?mcuIapGeneration:0)+
       ",\"stm32_online\":"+(mcuLive()?"true":"false")+
       ",\"local_enable\":"+(authorized&&!otaLocked&&!scanPending?"true":"false")+
-      ",\"lan_control\":"+((token || sprayMaintenanceBlocked() || benchOwned())?"true":"false")+
+      ",\"lan_control\":"+((token || lanPreviewActive() || sprayMaintenanceBlocked() || benchOwned())?"true":"false")+
       ",\"estop\":"+(mcuEstop?"true":"false")+
       ",\"armed\":"+(applied.grant && mcuArmed && !waitingArm?"true":"false")+
       ",\"control_grant\":"+String(applied.grant)+",\"rejected_grant\":"+String(rejectedGrant)+
@@ -505,16 +505,18 @@ static void cloudTick(uint32_t now) {
     const bool gotCommand=xQueueReceive(incoming,&next,0)==pdTRUE && next.stationEpoch==epoch;
     benchTick(gotCommand?&next.bench:nullptr,now);
     benchTelemetryFast.store(benchOwned() || (benchReceiptId && fresh(now,benchReceiptAt,2500)));
+    const bool localPreview=lanPreviewActive();
+    if(localPreview) activeCamera.store(0);
     if (gotCommand) {
         cameraAt=now;
-        if (!token && !otaLocked && activeCamera.load()!=next.camera) {
+        if (!localPreview && !token && !otaLocked && activeCamera.load()!=next.camera) {
             activeCamera.store(next.camera);
             /* Prefer the camera's advertised high profile. The STM32 keeps
                its existing supported-mode fallback; never upscale pixels. */
             if (next.camera) cameras_select(next.camera-1,CAMERA_QUALITY_HIGH);
             else cameras_stop();
         }
-        if (!next.stale && (!authorized || token || sprayOwnsControl() || otaLocked || scanPending || !mcuLive() || mcuEstop || !next.grant ||
+        if (!next.stale && (!authorized || token || localPreview || sprayOwnsControl() || otaLocked || scanPending || !mcuLive() || mcuEstop || !next.grant ||
             !before(now,next.deadline) || next.grant==rejectedGrant)) {
             if (applied.grant) stopAll();
             if (next.grant) rejectedGrant=next.grant;
@@ -529,7 +531,7 @@ static void cloudTick(uint32_t now) {
     if (waitingArm && mcuArmed && (int16_t)(mcuStatusSeq-cloudArmSeq)>=0) waitingArm=false;
     if (!strcmp(jogPhase,"sent") && !testPending && mcuTestSeq==pendingTestSeq)
         jogPhase="confirmed";
-    if (applied.grant && (!authorized || token || sprayOwnsControl() || otaLocked || scanPending || !mcuLive() || mcuEstop ||
+    if (applied.grant && (!authorized || token || localPreview || sprayOwnsControl() || otaLocked || scanPending || !mcuLive() || mcuEstop ||
         (testBusy() && !testLive()) || (testPending && !fresh(now,testQueuedAt,400)) ||
         !driveWithinLimit(applied.left,applied.right) || !before(now,applied.deadline) ||
         (waitingArm ? !fresh(now,armAt,200) : !mcuArmed))) stopAll();

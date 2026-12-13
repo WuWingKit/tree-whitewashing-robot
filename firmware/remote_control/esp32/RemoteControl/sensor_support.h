@@ -15,10 +15,59 @@ static bool cameraDiagSeen=false;
 #include <esp_http_server.h>
 #pragma pop_macro("HTTP_ANY")
 #include <lwip/sockets.h>
+#include "src/rc_camera_access.h"
 extern const unsigned char sensor_page_start[] asm("_binary_index_html_start");
 extern const unsigned char sensor_page_end[] asm("_binary_index_html_end");
 static bool sensorsStarted=false;
+static constexpr uint32_t LAN_PREVIEW_LEASE_MS=4500u;
+static portMUX_TYPE lanPreviewMux=portMUX_INITIALIZER_UNLOCKED;
+struct LanPreviewLease {
+ uint32_t key=0, refreshed=0;
+ int camera=-1;
+};
+static LanPreviewLease lanPreview;
+
+static bool lanPreviewActive() {
+ portENTER_CRITICAL(&lanPreviewMux);
+ const bool active=lanPreview.key && (uint32_t)(millis()-lanPreview.refreshed)<LAN_PREVIEW_LEASE_MS;
+ portEXIT_CRITICAL(&lanPreviewMux);
+ return active;
+}
+
+static bool renewLanPreview(uint32_t key,int camera) {
+ portENTER_CRITICAL(&lanPreviewMux);
+ const uint32_t now=millis();
+ const bool active=key && lanPreview.key==key && lanPreview.camera==camera &&
+                   (uint32_t)(now-lanPreview.refreshed)<LAN_PREVIEW_LEASE_MS;
+ if(active) lanPreview.refreshed=now;
+ portEXIT_CRITICAL(&lanPreviewMux);
+ return active;
+}
+
+static void resetLanPreview() {
+ portENTER_CRITICAL(&lanPreviewMux);
+ lanPreview={};
+ portEXIT_CRITICAL(&lanPreviewMux);
+}
+
+// The image server can renew the current lease from its own task, but only
+// the control loop can change which camera the lease owns.
+static uint32_t lanPreviewKey() {
+ portENTER_CRITICAL(&lanPreviewMux);
+ const uint32_t key=lanPreview.key;
+ portEXIT_CRITICAL(&lanPreviewMux);
+ return key;
+}
 #endif
+static void sensorPreviewTick() {
+#ifdef TREE_SENSOR_USB
+ portENTER_CRITICAL(&lanPreviewMux);
+ const bool expired=lanPreview.key && (uint32_t)(millis()-lanPreview.refreshed)>=LAN_PREVIEW_LEASE_MS;
+ if(expired) lanPreview={};
+ portEXIT_CRITICAL(&lanPreviewMux);
+ if(expired) (void)cameras_stop();
+#endif
+}
 static void sensorReceive(const rc_frame_t &f) {
 #ifdef TREE_CAMERA_SPI
  if(f.type==RC_STATUS_CAMERA) {
@@ -49,6 +98,7 @@ static String sensorRangeJSON() {
 }
 static void sensorBeginMaintenance() {
 #ifdef TREE_SENSOR_USB
+ resetLanPreview();
  if(sensorsStarted) (void)cameras_stop();
 #endif
 }
@@ -104,12 +154,54 @@ static void sensorRoutes() {
  server.on("/sensors",HTTP_GET,[](){server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",(const char*)sensor_page_start,sensor_page_end-sensor_page_start-1);});
  server.on("/api/camera/select",HTTP_POST,[](){
   if(otaLocked) {reply(423,"{\"error\":\"firmware maintenance lock\"}");return;}
+  const bool homepage=server.arg("preview")=="1";
+  if(!homepage && lanPreviewActive()) {
+   reply(409,"{\"error\":\"局域网首页正在预览，请先停止预览\"}");return;
+  }
+#ifdef TREE_CAMERA_STM32_HUB
+  if(homepage && cloudControlActive()) {
+   reply(409,"{\"error\":\"云端正在操控，请先退出云端遥控\"}");return;
+  }
+#endif
   long id,format;
   if(!numberArg("id",0,1,id)||!numberArg("format",0,23,format)) {reply(400,"{\"error\":\"invalid camera or format\"}");return;}
+  uint32_t key=0;
+  if(homepage) {
+   long requested=0;
+   if(server.hasArg("lease") && !numberArg("lease",1,0x7fffffffL,requested)) {
+    reply(400,"{\"error\":\"预览会话无效\"}");return;
+   }
+   key=lanPreviewKey();
+   if(key && key!=(uint32_t)requested) {
+    reply(409,"{\"error\":\"另一页面正在预览，请先停止该页面的预览\"}");return;
+   }
+  }
   esp_err_t e=cameras_select((int)id,(int)format);
+  if(homepage && e==ESP_OK) {
+   if(!key) key=1u+esp_random()%0x7fffffffu;
+   portENTER_CRITICAL(&lanPreviewMux);
+   lanPreview={key,millis(),(int)id};
+   portEXIT_CRITICAL(&lanPreviewMux);
+   reply(202,String("{\"result\":\"ESP_OK\",\"lease\":")+String(key)+"}");
+   return;
+  }
   reply(e==ESP_OK?202:400,String("{\"result\":\"")+esp_err_to_name(e)+"\"}");
  });
  server.on("/api/camera/stop",HTTP_POST,[](){
+  const bool homepage=server.arg("preview")=="1";
+  if(!homepage && lanPreviewActive()) {
+   reply(409,"{\"error\":\"局域网首页正在预览，请先停止预览\"}");return;
+  }
+  if(homepage) {
+   long requested;
+   if(!numberArg("lease",1,0x7fffffffL,requested)) {
+    reply(400,"{\"error\":\"预览会话无效\"}");return;
+   }
+   if(lanPreviewKey()!=(uint32_t)requested) {
+    reply(202,"{\"result\":\"stopped\"}");return;
+   }
+   resetLanPreview();
+  }
   esp_err_t e=cameras_stop();reply(e==ESP_OK?202:503,String("{\"result\":\"")+esp_err_to_name(e)+"\"}");
  });
 #endif
@@ -150,14 +242,39 @@ static void sensorsStart() {
  httpd_handle_t h=nullptr;ESP_ERROR_CHECK(httpd_start(&h,&c));
  httpd_uri_t image={};image.uri="/camera.jpg";image.method=HTTP_GET;
  image.handler=[](httpd_req_t *r)->esp_err_t {
-  sockaddr_in addr={};socklen_t size=sizeof addr;
-  if(getsockname(httpd_req_to_sockfd(r),reinterpret_cast<sockaddr*>(&addr),&size)!=0 ||
-     addr.sin_family!=AF_INET || ntohl(addr.sin_addr.s_addr)!=0xc0a80401u) {
+  sockaddr_storage addr={};socklen_t size=sizeof addr;
+  httpd_resp_set_hdr(r,"Access-Control-Allow-Origin","*");
+  bool local=false;
+  if(getsockname(httpd_req_to_sockfd(r),reinterpret_cast<sockaddr*>(&addr),&size)==0) {
+    if(addr.ss_family==AF_INET && size>=sizeof(sockaddr_in)) {
+      const auto *v4=reinterpret_cast<const sockaddr_in*>(&addr);
+      local=rc_camera_ap_address(reinterpret_cast<const uint8_t*>(&v4->sin_addr),4);
+    }
+#if CONFIG_LWIP_IPV6
+    else if(addr.ss_family==AF_INET6 && size>=sizeof(sockaddr_in6)) {
+      const auto *v6=reinterpret_cast<const sockaddr_in6*>(&addr);
+      local=rc_camera_ap_address(reinterpret_cast<const uint8_t*>(&v6->sin6_addr),16);
+    }
+#endif
+  }
+  if(!local) {
     httpd_resp_set_status(r,"403 Forbidden");return httpd_resp_sendstr(r,"camera on local AP only");
   }
-  char query[64],id[8];
+  httpd_resp_set_hdr(r,"X-Camera-Access",addr.ss_family==AF_INET?"ap-v4":"ap-v4-mapped");
+  char query[64],id[8],lease[12];
   if(httpd_req_get_url_query_str(r,query,sizeof(query))!=ESP_OK || httpd_query_key_value(query,"id",id,sizeof(id))!=ESP_OK ||
      (strcmp(id,"0") && strcmp(id,"1"))) return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"invalid camera id");
+  if(httpd_query_key_value(query,"lease",lease,sizeof lease)==ESP_OK) {
+    char *end=nullptr;
+    const unsigned long key=strtoul(lease,&end,10);
+    if(strspn(lease,"0123456789")!=strlen(lease) || !key || key>0x7fffffffu || *end ||
+       !renewLanPreview((uint32_t)key,id[0]-'0')) {
+      httpd_resp_set_hdr(r,"Access-Control-Allow-Origin","*");
+      httpd_resp_set_hdr(r,"Cache-Control","no-store");
+      httpd_resp_set_status(r,"409 Conflict");
+      return httpd_resp_sendstr(r,"preview expired");
+    }
+  }
   return cameras_jpeg(r,id[0]-'0');
  };
  ESP_ERROR_CHECK(httpd_register_uri_handler(h,&image));

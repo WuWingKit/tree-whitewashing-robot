@@ -55,10 +55,14 @@ python firmware/remote_control/tools/flash_integrated.py --port COM10 --esptool 
 
 ## 接口
 
+已实车确认的 `0.7.43-lan-camera-net` 基于 `09a3abc` 保留 Wi-Fi 会话恢复，并在热点首页加入前相机／作业相机切换。每次采集一路；切换会清除旧画面，停止或会话超时释放相机资源。JPEG 访问检查兼容双栈服务器的 IPv4 映射 IPv6 地址，仍仅允许目标地址为小车热点 192.168.4.1 的取图请求；HTTP 拒绝和断网原因在页面明确显示。2026-12-13 云端 OTA 已确认，前／作业／前切换得到 48／47／58 个新帧（160 × 120 MJPEG 流畅档）。见[验证记录](validation/20261213/lan_camera_v0743.json)。本次未升级 STM32 或部署服务器。
+
 - 原 `/api/status` 字段保留，增加 `tof` 数组；旧网页仍可使用。
 - `/api/sensors/status`：测距与相机格式/状态；相机页面使用此接口。
 - `POST /api/camera/select?id=0&format=0`：排队选择一路相机；`POST /api/camera/stop` 停止相机。
 - `http://192.168.4.1:81/camera.jpg?id=0`：最新 JPEG。无新图返回 503，未保证帧率。
+- 首页选择 `POST /api/camera/select?preview=1&format=0&id=0` 返回预览 `lease`；后续 JPEG 请求携带该 lease，每次有效取图请求续期，4.5 s 未续期释放相机。停止、切换也需携带同一 lease；其他页面占用时返回 409。旧 `/sensors` 页面继续支持诊断。
+- 首页 JPEG 来自原始采集链路；本次没有重新标定色块算法，也没有新增自动行驶或喷涂动作。
 - ToF 无效/过期时 `valid=false, mm=null`，不是 0mm；当前原始量程实现先验证 30–100mm。
 
 ## 构建与验证

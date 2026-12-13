@@ -1,0 +1,77 @@
+{
+  "date": "2026-12-13",
+  "base_commit": "09a3abcf2819caff510bc9d1e65d786b8be3cde3",
+  "esp32": {
+    "version": "0.7.43-lan-camera-net",
+    "flashed": true,
+    "cloud_ota_phase": "confirmed",
+    "bytes": 1299536,
+    "sha256": "0188e8c986a88c0bff7150170c50f0f0d112abf6d35762b6cb09a8fecf8890e2"
+  },
+  "stm32": {
+    "updated": false,
+    "online": true,
+    "slot": 2,
+    "generation": 8
+  },
+  "homepage_assets": {
+    "bytes": 15945,
+    "js_bytes": 6922,
+    "camera_controls": true,
+    "html_matches_build": true,
+    "js_matches_build": true
+  },
+  "lan_switch_test": {
+    "version": "0.7.43-lan-camera-net",
+    "passed": true,
+    "runs": [
+      {
+        "camera": 0,
+        "distinct_frames": 48,
+        "resolution": [
+          "160x120"
+        ],
+        "max_age_ms": 195,
+        "passed": true
+      },
+      {
+        "camera": 1,
+        "distinct_frames": 47,
+        "resolution": [
+          "160x120"
+        ],
+        "max_age_ms": 190,
+        "passed": true
+      },
+      {
+        "camera": 0,
+        "distinct_frames": 58,
+        "resolution": [
+          "160x120"
+        ],
+        "max_age_ms": 192,
+        "passed": true
+      }
+    ],
+    "actuator_commands_sent": false,
+    "destination_check": "ap-v4-mapped",
+    "stopped_preview_http": 503,
+    "outputs_after": {
+      "armed": false,
+      "left": 0,
+      "right": 0
+    },
+    "upper_after": 0,
+    "stopped_preview_http_note": "503 after stopping indicates no active/fresh frame; this was an expected response."
+  },
+  "offline_tests": [
+    "camera-access",
+    "test_camera_preview.mjs",
+    "test_web.mjs",
+    "test_slide_web.mjs"
+  ],
+  "motor_commands_sent": false,
+  "server_deployed": false,
+  "private_camera_frames_published": false,
+  "scope": "LAN single-camera switching and AP JPEG access; no new vision/motion/spraying validation."
+}
