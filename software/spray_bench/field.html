@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>出车自检 · 树木涂白机器人</title>
+<link rel="stylesheet" href="field.css"></head>
+<body><main><nav><a href="/">返回控制台</a><span id="link"></span></nav>
+<h1>出车自检</h1>
+<p>车轮与上装保持断电，两块主控和相机通电。检查会切换相机，不会启用遥控、标定或开泵。</p>
+<footer><button id="start">开始自检</button><button id="cancel" disabled>中止检查</button><button id="export" disabled>下载记录</button></footer>
+<section><p id="summary" role="status">预计 10 至 30 秒。请关闭其他相机预览。</p>
+<img id="photo" alt="自检采样帧" hidden><small id="caption"></small><div id="checks"></div></section>
+<section><h2>单株试验</h2><p>检查限位、夹爪与管壁间隙。有人现场看护时，先关泵空跑一轮，再决定是否带液。</p>
+<footer><a href="./">进入喷涂台架</a><a href="limits.html">检查上下限位</a></footer></section>
+</main><script src="field.js"></script></body></html>

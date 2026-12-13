@@ -278,14 +278,14 @@ bool captureSnapshot(bool urgent) {
       ",\"denoised_permille\":"+String(brown.image.denoised_permille)+
       ",\"highlight_compressed_permille\":"+String(brown.image.highlight_permille)+
       ",\"jpeg_quality\":"+String(CAMERA_IMAGE_JPEG_QUALITY)+
-      ",\"cooperative_rows\":8,\"worker_core\":1,\"max_process_fps\":3}";
+      ",\"cooperative_rows\":8,\"worker_core\":1,\"front_period_ms\":333,\"work_period_ms\":220}";
     const uint32_t centerNow=millis();
-    const bool centerFresh=rc_visual_center_fresh(&brown.center,centerNow);
+    const bool centerFresh=brown.camera==2 && (lanVisionPort()==2 || activeCamera.load()==2) && rc_visual_center_fresh(&brown.center,centerNow);
     report+=",\"visual_center\":{\"working_camera\":2,\"observation_only\":"+(String("true"))+
       ",\"motion_enabled\":"+(String("false"))+
       ",\"coordinate_frame\":\"display_rotate180\",\"center_basis\":\"horizontal_bbox\",\"vertical_visibility_required\":false,\"band_permille\":"+String(RC_VISUAL_CENTER_BAND_PERMILLE)+
       ",\"required_frames\":"+String(RC_VISUAL_CENTER_FRAMES)+",\"streak\":"+String(brown.center.streak)+
-      ",\"fresh\":"+(centerFresh?"true":"false")+",\"centered\":"+(rc_visual_centered(&brown.center,centerNow)?"true":"false")+
+      ",\"fresh\":"+(centerFresh?"true":"false")+",\"centered\":"+(centerFresh && rc_visual_centered(&brown.center,centerNow)?"true":"false")+
       ",\"true_center_known\":"+(centerFresh && brown.center.exact?String("true"):String("false"))+
       ",\"direction_only\":"+(centerFresh && brown.center.direction_only?String("true"):String("false"))+
       ",\"direction_sign\":"+String(centerFresh?brown.center.direction_sign:0)+
@@ -448,25 +448,30 @@ void pushTask(void *) {
             reportUrgent.store(false);
             xSemaphoreGive(snapshotLock);
             if (body.length()) {
-                lastReport=now;
                 reporting=true;
                 if (!h) h=client();
                 const int status=request(h,"/api/v1/device/telemetry","application/json",body.c_str(),body.length());
                 if(epoch!=stationEpoch.load()) continue;
                 lastTelemetryHttp.store(status);
+                // A slow HTTPS POST must leave a slot for the next frame.
+                lastReport=millis();
                 if (!status) resetClient();
             }
         }
         // Give the status upload the first new connection after a transport failure.
         const int port=activeCamera.load();
-        const unsigned frameInterval=lastFrameHttp.load()==204?160:1000;
+        const unsigned frameInterval=lastFrameHttp.load()==204?155:300;
         if (h && !reporting && !reportUrgent.load() && lastTelemetryHttp.load()==204 && jpeg && port && !fresh(now,lastFrame,frameInterval)) {
-            uint32_t id=0;
-            const size_t len=brown_vision_copy(port-1,jpeg,maxJpeg,&id);
-            if (len && id!=sentSequence[port-1]) {
+            uint32_t id=0,age=0;
+            const size_t len=brown_vision_copy(port-1,jpeg,maxJpeg,&id,&age);
+            if (len && id!=sentSequence[port-1] && activeCamera.load()==port) {
                 lastFrame=now;
                 const char *path=port==1?"/api/v1/device/frame/1":"/api/v1/device/frame/2";
+                char ageHeader[16];
+                snprintf(ageHeader,sizeof ageHeader,"%lu",(unsigned long)age);
+                esp_http_client_set_header(h,"X-Source-Age-Ms",ageHeader);
                 const int status=request(h,path,"image/jpeg",(const char*)jpeg,len);
+                esp_http_client_delete_header(h,"X-Source-Age-Ms");
                 if(epoch!=stationEpoch.load()) continue;
                 lastFrameHttp.store(status);
                 if (status==204) sentSequence[port-1]=id;
@@ -488,6 +493,7 @@ static void cloudStart() {
         (unsigned long)previous_control.stage,(unsigned long)previous_control.cpu,(unsigned long)previous_control.pc);
     readConfig();
     readOtaTrial();
+    (void)brown_vision_start(); // also serve a standalone AP without cloud credentials
     if (!baseUrl.length()) return;
     incoming=xQueueCreate(1,sizeof(Command));snapshotLock=xSemaphoreCreateMutex();
     otaOffers=xQueueCreate(1,sizeof(OtaJob));
@@ -508,7 +514,6 @@ static void cloudStart() {
     do {bootId=esp_random()&0x7fffffffu;} while(!bootId);
     const bool commandsStarted=xTaskCreate(commandTask,"cloud_commands",8192,nullptr,3,nullptr)==pdPASS;
     const bool telemetryStarted=xTaskCreate(pushTask,"cloud_data",8192,nullptr,2,nullptr)==pdPASS;
-    (void)brown_vision_start();
     workersReady=commandsStarted && telemetryStarted;
     authorized=workersReady;
     transportHealthyAt=millis();
@@ -532,6 +537,7 @@ static void cloudTick(uint32_t now) {
         }
     }
     if (!incoming) {
+        brown_vision_select(lanVisionPort());
         if(bootTrial) cloudOtaTick(now);
         return;
     }
@@ -547,9 +553,9 @@ static void cloudTick(uint32_t now) {
         cameraAt=now;
         if (!localPreview && !token && !otaLocked && activeCamera.load()!=next.camera) {
             activeCamera.store(next.camera);
-            /* Prefer the camera's advertised high profile. The STM32 keeps
+            /* Use the proven LAN profile to avoid repeated high-mode fallback. The STM32 keeps
                its existing supported-mode fallback; never upscale pixels. */
-            if (next.camera) cameras_select(next.camera-1,CAMERA_QUALITY_HIGH);
+            if (next.camera) cameras_select(next.camera-1,CAMERA_QUALITY_LOW);
             else cameras_stop();
         }
         const bool premature=(waitingArm || applied.grant!=next.grant) &&
@@ -589,7 +595,7 @@ static void cloudTick(uint32_t now) {
         activeCamera.store(0);
         if (!token) cameras_stop();
     }
-    brown_vision_select(activeCamera.load());
+    brown_vision_select(localPreview ? lanVisionPort() : activeCamera.load());
     if (rc_snapshot_due(now,lastSnapshot,waitingArm || awaitingArm,controlChanged,benchTelemetryFast.load())) {
         lastSnapshot=now;
         if(captureSnapshot(controlChanged)) controlChanged=false;

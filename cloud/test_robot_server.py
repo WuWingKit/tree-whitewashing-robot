@@ -64,6 +64,35 @@ class RobotServerTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         return response.json['grant']
 
+    def test_field_observation_and_age(self):
+        page = self.browser.get('/spray-bench/field.html', base_url=self.origin)
+        self.assertIn(b'data-cloud="true"',page.data)
+        for name in ['field.css','field.js']:
+            with self.browser.get('/spray-bench/'+name, base_url=self.origin) as asset:
+                self.assertEqual(asset.status_code,200)
+        check = lambda: self.post('/camera',dict(check=True,port=1)).status_code
+        self.assertEqual(check(),409)
+        self.device_poll()
+        self.report(armed=False,boot_id=8)
+        self.assertEqual(check(),204)
+        def upload(age):
+            return self.device.post('/api/v1/device/frame/1', headers={**self.device_headers,'X-Source-Age-Ms':age},
+                                    data=self.frame,content_type='image/jpeg').status_code
+        self.assertEqual(upload('-1'),400)
+        self.assertEqual(upload('5000'),204)
+        self.assertEqual(self.read('/frame/1').status_code,204)
+        self.assertEqual(upload('100'),204)
+        first = self.read('/frame/1').headers
+        self.assertGreaterEqual(int(first['X-Robot-Frame-Age-Ms']),99)
+        self.assertEqual(upload('300'),204)
+        self.assertEqual(self.read('/frame/1').headers['X-Robot-Frame-Id'],first['X-Robot-Frame-Id'])
+        self.report(armed=False,boot_id=9)
+        self.assertEqual(self.read('/frame/1').status_code,204)
+        self.assertEqual(self.post('/operator/arm',{}).status_code,409)
+        self.put_frame(1)
+        self.arm()
+        self.assertEqual(check(),409)
+
     def drive(self, grant, seq, left=0, right=0, **kwargs):
         return self.post('/operator/command', dict(grant=grant, seq=seq, left=left, right=right,
                                                    pump=0, mixer=0, **kwargs))
@@ -186,6 +215,7 @@ class RobotServerTest(unittest.TestCase):
     def test_reboot_requires_new_cloud_grant_and_lan_excludes_cloud(self):
         self.online()
         self.report(boot_id=31)
+        self.put_frame(1)
         old_grant = self.arm()
         self.assertEqual(self.device_poll()['boot_id'],31)
         self.assertEqual(self.drive(old_grant,1,100,100).status_code,204)
@@ -196,6 +226,7 @@ class RobotServerTest(unittest.TestCase):
         self.assertEqual(self.read('/state').json['control_blocker'],'lan_control')
         self.assertEqual(self.post('/operator/arm',{}).status_code,409)
         self.report(boot_id=32,lan_control=False)
+        self.put_frame(1)
         self.assertNotEqual(self.arm(),old_grant)
         self.assertEqual(self.device_poll()['boot_id'],32)
 
@@ -251,6 +282,7 @@ class RobotServerTest(unittest.TestCase):
     def test_watchdog_reboot_invalidates_grant_and_does_not_rearm(self):
         self.online()
         self.report(boot_id=10)
+        self.put_frame(1)
         grant=self.arm()
         first=self.device_poll()
         self.assertEqual((first['grant'],first.get('left',0),first.get('right',0)),(grant,0,0))

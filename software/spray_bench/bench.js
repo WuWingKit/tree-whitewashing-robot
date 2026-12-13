@@ -264,11 +264,15 @@ for(const name of ["low","high","open","close","save"]) el(name).onclick=()=>que
 el("reset").onclick=()=>{
   if(confirm("重新标定滑台？夹爪开合参数保留，原完整行程在新标定完成后才会被替换。")) queue(op.reset);
 };
+el("wet").checked=false;
+el("wet").onchange=()=>{el("start").textContent=el("wet").checked?"带液运行一次":"空跑一次";};
 el("start").onclick=()=>{
   const hz=el("hz");
   if(!hz.reportValidity()) return;
   if(el("wet").checked && !confirm("启用水泵并运行一次？启动后由 STM32 执行，掉线也会继续。")) return;
   const operation=el("wet").checked?op.wet:op.dry;
+  el("wet").checked=false;
+  el("start").textContent="空跑一次";
   if(token) queue(operation,Number(hz.value));
   else enterFor(operation,Number(hz.value));
 };

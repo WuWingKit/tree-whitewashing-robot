@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>树木涂白机器人 · 联合测试</title>
+<title>树木涂白机器人 · 现场操控</title>
 <style>
 body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;padding:18px;background:#f3f6fa;color:#17283b}button{padding:18px;font-size:18px;border:1px solid #a4b5c7;border-radius:9px;background:white;touch-action:none;user-select:none}button:disabled{opacity:.45}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:20px 0}#stop{background:#b52236;color:white}#arm{background:#176455;color:white}pre{background:#fff;padding:14px;white-space:pre-wrap}input{width:65%}.held{background:#bdd8ff}small{display:block;line-height:1.7}
 .motion-test{background:white;padding:16px;border-radius:9px;margin-top:16px}.motion-test input{width:auto}.motion-test input[type=number],.motion-test select{padding:6px;font-size:inherit}
@@ -14,14 +14,20 @@ body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;padding:1
 .camera-select button{padding:9px 13px;font-size:16px}
 .camera-select [aria-pressed=true]{background:#176455;border-color:#176455;color:white}
 .camera-screen{margin-top:12px;aspect-ratio:4/3;max-height:52vh;background:#182330;border-radius:7px;display:grid;place-items:center;overflow:hidden;color:#e8eef5}
+.camera-screen .inverted{transform:rotate(180deg)}
 .camera-screen img{width:100%;height:100%;object-fit:contain;min-height:0}
 .camera-screen [hidden]{display:none}
 .camera-preview p{margin:8px 0 0}
 
+body{margin:0 auto;background:#f3f6f4;color:#15372c;padding:14px}
+header,nav{display:flex;align-items:center;flex-wrap:wrap;gap:10px}header{justify-content:space-between}h1{font-size:24px}h2{font-size:18px}
+nav a,summary,a{color:#175640;text-decoration:none;cursor:pointer}nav a{font-weight:600;border:1px solid #c2d6cc;border-radius:9px;padding:9px 13px;background:white}
+nav a:first-child,#arm{background:#195b47;color:white}button{padding:13px;font-size:16px}#stop{background:#982b23;color:white}
+summary{font-weight:600}pre{white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:540px){.grid button{padding:14px 2px;font-size:14px}.camera-preview{padding:10px}nav a{font-size:14px}}
 </style>
-<h1>底盘与上装联合测试</h1>
-<p><a href="/update" target="_blank" rel="noopener">固件升级（OTA）</a> · <a href="/sensors" target="_blank" rel="noopener">摄像头与测距</a> · 当前版本 <span id="version">正在读取</span></p>
-<p>当前使用 TreeRobotTest 局域网直连。 <a href="/spray-bench/">打开喷涂台架</a> · <a href="https://robot.qianban.cloud/">打开云端控制台</a></p>
+<header><h1>现场操控</h1><small>车载热点　<span id="version">正在读取</span></small></header>
+<nav><a href="/spray-bench/field.html#check">一键出车自检</a><a href="/spray-bench/">单株作业</a><a href="https://robot.qianban.cloud/">云端</a></nav>
 <section class="camera-preview" aria-labelledby="cameraHeading">
 <h2 id="cameraHeading">实时摄像头</h2>
 <div class="camera-select">
@@ -42,13 +48,12 @@ body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;padding:1
 </div>
 <section style="background:white;padding:16px;border-radius:9px">
 <h2>搅拌电机与水泵</h2>
-<p>先点击“启用遥控”。“关闭水泵”只关水泵，可直接再次开启。点击“停止并锁定”、断联或切换窗口后，需要重新启用遥控。</p>
+<p>启用遥控后可手动开关。单株喷涂请进入单株作业。</p>
 <button id="mixer" disabled>开启搅拌电机</button> <button id="pump" disabled>开启水泵</button>
 <pre id="upperStatus">等待上装控制状态…</pre>
 <small>高电平通电、低电平断电。状态表示 STM32 输出指令，不是实际电流或转速反馈。</small>
 </section>
-<section class="motion-test">
-<h2>舵机与滑台点动</h2>
+<details class="motion-test"><summary>手动调试 · 舵机与滑台</summary>
 <p>底盘停稳并关闭水泵、搅拌后，单独测试一项。</p>
 <label><input id="servoConfirmed" type="checkbox"> 已确认是 ZP10S 串口舵机，且已与夹爪脱开</label>
 <p><button id="servoCCW" disabled>按住逆时针</button> <button id="servoCW" disabled>按住顺时针</button></p>
@@ -57,9 +62,9 @@ body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;padding:1
 <p><button id="slideA" disabled>长按方向 A</button> <button id="slideB" disabled>长按方向 B</button></p>
 <small id="slideInfo">请从行程中部开始测试。松手停止。</small>
 <pre id="testStatus">等待 STM32 点动状态…</pre>
-</section>
+</details>
 <pre id="status">正在连接STM32状态…</pre>
-<article class="motion-test"><h2>四轮 PID</h2>
+<details class="motion-test"><summary>四轮 PID 与诊断</summary><p><a href="/sensors">传感器</a> · <a href="/tree-align/">纠偏预判</a> · <a href="/update">固件升级</a></p>
   <p data-pid-mode role="status">等待 STM32 回报</p>
   <dl class="wheel-readings">
     <div><dt>M1 左前</dt><dd data-pid-wheel="0">—</dd></div>
@@ -68,7 +73,7 @@ body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;padding:1
     <div><dt>M4 右后</dt><dd data-pid-wheel="3">—</dd></div>
   </dl>
   <p class="muted">单位为编码器计数/秒，符号代表方向。</p>
-</article>
+</details>
 <script src="/wheel_status.js"></script>
 <small>仅用于受控场地的低速开环测试；显示的是PWM指令，不是实测车速或编码器反馈。断联后需要重新启用。按键不响应时先点击页面空白处；切换窗口会锁定遥控。</small>
 <script>

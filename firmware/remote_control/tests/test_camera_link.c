@@ -1,4 +1,5 @@
 #include "camera_link.h"
+#include "../esp32/idf/main/stream_recovery.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -10,6 +11,23 @@ int main(void)
     camera_packet_t packet = {CAMERA_LINK_FRAME, CAMERA_LINK_LAST, 0x1234, 60000,
                               sizeof piece, piece};
     size_t i;
+    stream_recovery_t s = {0};
+    assert(!stream_retry(&s, 6500, false));
+    assert(!stream_retry(&s, 10999, true));
+    assert(stream_retry(&s, 11000, true));
+    assert(!stream_retry(&s, 18999, true));
+    assert(stream_retry(&s, 19000, true));
+    assert(!stream_retry(&s, 90000, true));
+    stream_frame(&s, 90001);
+    assert(!stream_retry(&s, 99000, true));
+    stream_frame(&s, 99010);
+    stream_frame(&s, 99030);
+    stream_frame(&s, 99050);
+    assert(s.attempts == 0);
+    for (i=1; i<100; ++i) {
+        stream_frame(&s, 99050 + i*250);
+        assert(!stream_retry(&s, 99080 + i*250, true));
+    }
     for (i = 0; i < sizeof piece; ++i) piece[i] = (uint8_t)i;
     camera_link_encode(wire, &packet);
     assert(camera_link_decode(wire, &decoded));

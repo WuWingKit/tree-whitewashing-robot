@@ -7,7 +7,7 @@ const tasks = new Map(), messages = [], commands = [], frameRequests=[], deliver
 let clock = 100, nextGrant = 100, frameSeq=0, emptyFrame=false;
 let currentState = {operator:'operator', control_ready:true, lease_owned:true, vehicle_confirmed:false};
 const context = vm.createContext({
-  document:{documentElement:{dataset:{live:'true'}},hidden:false},
+  setTimeout,clearTimeout,document:{addEventListener(){},documentElement:{dataset:{live:'true'}},hidden:false},
   performance:{now:()=>clock}, AbortSignal, Blob,
   URL:{createObjectURL:()=> 'blob:camera',revokeObjectURL(){}},
   Image:class {async decode(){}},

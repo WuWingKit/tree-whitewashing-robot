@@ -211,14 +211,28 @@ void setup() {
   sendFrame(RC_STOP);
   WiFi.mode(WIFI_AP);
   if(!WiFi.softAP(AP_SSID,AP_PASS,1,false,2)) {while(true) {sendFrame(RC_STOP);delay(100);}}
-  server.on("/",HTTP_GET,[](){server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",WEB_UI);});
+  server.on("/",HTTP_GET,[](){server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
+    server.send_P(200,"text/html; charset=utf-8",(const char *)WEB_UI,sizeof WEB_UI);});
   server.on("/camera-preview.js",HTTP_GET,[](){
     server.sendHeader("Cache-Control","no-store");
-    server.send_P(200,"text/javascript; charset=utf-8",CAMERA_PREVIEW_JS);
+    server.sendHeader("Content-Encoding","gzip");
+    server.send_P(200,"text/javascript; charset=utf-8",(const char *)CAMERA_PREVIEW_JS,sizeof CAMERA_PREVIEW_JS);
   });
   server.on("/spray-bench/",HTTP_GET,[](){
     server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
     server.send_P(200,"text/html; charset=utf-8",(const char *)BENCH_HTML,sizeof BENCH_HTML);
+  });
+  server.on("/spray-bench/field.html",HTTP_GET,[](){
+    server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
+    server.send_P(200,"text/html; charset=utf-8",(const char *)FIELD_HTML,sizeof FIELD_HTML);
+  });
+  server.on("/spray-bench/field.css",HTTP_GET,[](){
+    server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
+    server.send_P(200,"text/css; charset=utf-8",(const char *)FIELD_CSS,sizeof FIELD_CSS);
+  });
+  server.on("/spray-bench/field.js",HTTP_GET,[](){
+    server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
+    server.send_P(200,"text/javascript; charset=utf-8",(const char *)FIELD_JS,sizeof FIELD_JS);
   });
   server.on("/spray-bench/limits.html",HTTP_GET,[](){
     server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
@@ -252,7 +266,12 @@ void setup() {
     sprayOperatorStop();
     stopAll();reply(200,"{\"stopped\":true}");
   });
-  server.on("/api/status",HTTP_GET,[](){reply(200,controlStatusJSON());});
+  server.on("/api/status",HTTP_GET,[](){
+    static const uint32_t sessionId=esp_random();
+    String data=controlStatusJSON();
+    data.remove(data.length()-1);
+    reply(200,data+",\"boot_id\":"+String(sessionId)+"}");
+  });
   server.on("/api/spray",HTTP_GET,[](){reply(200,sprayJSON());});
   server.on("/api/spray",HTTP_POST,sprayRequest);
 #ifdef TREE_CAMERA_STM32_HUB

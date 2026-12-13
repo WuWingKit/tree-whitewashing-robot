@@ -82,3 +82,10 @@ h2{font-size:1.12rem}h3{font-size:.94rem}.section-heading{display:flex;justify-c
 .wheel-readings div{border-radius:7px;background:#f2f6f5;padding:8px 10px}
 .wheel-readings dt{font-size:.86rem;color:#405952}
 .wheel-readings dd{margin:3px 0 0;font-weight:600;font-variant-numeric:tabular-nums}
+
+.quick-field{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 18px}
+.quick-field a,.quick-field button{font:inherit;font-weight:600;background:white;color:#185340;border:1px solid #b6cfc6;border-radius:8px;text-decoration:none;padding:10px 16px;cursor:pointer}
+.quick-field a:first-child{background:#175441;color:white;border-color:#175441}
+html:not([data-live=true]) .quick-field,#frame-health:empty{display:none}
+.control-panel summary{cursor:pointer;font-weight:600;margin:4px 0 12px}
+#frame-health{margin:10px 0 0;font-variant-numeric:tabular-nums}

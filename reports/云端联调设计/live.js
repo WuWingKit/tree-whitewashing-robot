@@ -162,7 +162,7 @@ const robotLive = (() => {
       if (response.status === 204) return;
       const receivedId = response.headers.get('X-Robot-Frame-Id');
       const reportedAge = response.headers.get('X-Robot-Frame-Age-Ms');
-      if (!receivedId || reportedAge===null) return;
+      if (!receivedId || receivedId===frameId || reportedAge===null) return;
       const age = Number(reportedAge);
       if (!Number.isFinite(age) || age<0) return;
       const blob = await response.blob();
@@ -171,7 +171,12 @@ const robotLive = (() => {
       try {
         const decoder = new Image();
         decoder.src = next;
-        await decoder.decode();
+        let expiry;
+        try {
+          await Promise.race([decoder.decode(), new Promise((_, fail) => {
+            expiry = setTimeout(() => fail(new Error('解码超时')), 650);
+          })]);
+        } finally { clearTimeout(expiry); }
         if (stamp !== cameraGeneration) return;
         // Include server frame age, network transit and decode time.
         const frameTime = started - age;
@@ -192,16 +197,32 @@ const robotLive = (() => {
     }
   }
 
+  let renewing = false;
   async function refreshCamera() {
+    if (renewing) return;
     if (active && playingVideo && currentPort && !document.hidden) {
-      await request('/camera', {port: currentPort}).catch(() => {});
+      renewing = true;
+      const rev = cameraGeneration;
+      try { await request('/camera', {port: currentPort}); }
+      catch (error) { if (error.status === 401 && active) onUnauthorized(); }
+      finally {
+        renewing = false;
+        if (rev !== cameraGeneration) void refreshCamera();
+      }
     }
   }
 
   setInterval(readState, 260);
   setInterval(send, 65);
   setInterval(updateVideo, 150);
-  setInterval(refreshCamera, 2600);
+  // The server expires an idle selection after 5 s. Allow two missed renewals.
+  setInterval(refreshCamera, 1400);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      ++cameraGeneration;
+      clearVideo();
+    } else if (active && playingVideo) void refreshCamera().then(updateVideo);
+  });
 
   return {
     get state() { return state; },

@@ -30,7 +30,7 @@ void brown_vision_stats(brown_vision_stats_t *out);
 /* Independent local vision worker. The cloud uploader only copies its cache. */
 bool brown_vision_start(void);
 void brown_vision_select(unsigned camera);
-size_t brown_vision_copy(unsigned slot,uint8_t *jpeg,size_t capacity,uint32_t *sequence);
+size_t brown_vision_copy(unsigned slot,uint8_t *jpeg,size_t capacity,uint32_t *sequence,uint32_t *age_ms);
 #ifdef __cplusplus
 }
 #endif

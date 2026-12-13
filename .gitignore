@@ -148,3 +148,6 @@ en/
 # Native editor automatic backups stay local.
 *.epro2
 **/*_backup/
+
+# Local Python test environment
+/.venv/

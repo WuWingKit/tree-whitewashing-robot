@@ -184,7 +184,7 @@ void vision_worker(void *) {
         /* Bound CPU/PSRAM work; always consume the most recent source, never
            build a frame queue. Network and motor service keep their priorities. */
         const TickType_t elapsed=xTaskGetTickCount()-cycle_start;
-        const TickType_t period=pdMS_TO_TICKS(camera?333u:20u);
+        const TickType_t period=pdMS_TO_TICKS(camera==2u?220u:camera?333u:20u);
         vTaskDelay(elapsed<period?period-elapsed:pdMS_TO_TICKS(20));
     }
 }
@@ -206,11 +206,11 @@ extern "C" bool brown_vision_start(void) {
 extern "C" void brown_vision_select(unsigned camera) {
     requested_camera.store(camera<=2u?camera:0u);
 }
-extern "C" size_t brown_vision_copy(unsigned slot,uint8_t *jpeg,size_t capacity,uint32_t *sequence) {
+extern "C" size_t brown_vision_copy(unsigned slot,uint8_t *jpeg,size_t capacity,uint32_t *sequence,uint32_t *age_ms) {
     if(!worker_started || slot>1u || !jpeg || !sequence || requested_camera.load()!=slot+1u ||
        xSemaphoreTake(image_lock,pdMS_TO_TICKS(5))!=pdTRUE)return 0;
     const uint32_t now=(uint32_t)(esp_timer_get_time()/1000);
-    size_t length=latest_camera==slot+1u && now-latest_source_ms<=1500u && latest_length<=capacity?latest_length:0;
-    if(length){memcpy(jpeg,latest_jpeg,length);*sequence=latest_sequence;}
+    size_t length=latest_camera==slot+1u && now-latest_source_ms<=750u && latest_length<=capacity?latest_length:0;
+    if(length){memcpy(jpeg,latest_jpeg,length);*sequence=latest_sequence;if(age_ms)*age_ms=now-latest_source_ms;}
     xSemaphoreGive(image_lock);return length;
 }

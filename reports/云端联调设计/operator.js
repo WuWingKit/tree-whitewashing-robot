@@ -127,6 +127,19 @@ const robotOperator = (() => {
       : scenario === 'offline' ? '设备离线，等待新画面' : '此相机未连接';
     videoStatus.textContent = `Hub 端口 ${channel + 1} · ${available ? (robotLive ? '实时画面' : '模拟画面') : '无实时画面'}`;
     if (robotLive) {
+      const state = robotLive.state, t = state.telemetry, c = t?.cameras?.[channel], v = t?.visual_center;
+      const details = element('frame-health');
+      if (details) {
+        const delay = state.telemetry_age_ms;
+        const source = !state.device_online ? '车端遥测离线' : t?.lan_control ? '热点或台架占用中'
+          : c?.spi_online === false ? 'STM32 图像链路离线' : c?.present === false ? '未检测到相机'
+          : c?.frame_age_ms == null || c.frame_age_ms > 1200 ? '等待 USB 新帧'
+          : !available ? '车端已采集，等待传输或解码' : '云端帧龄 '+(state.frame_age_ms ?? '—')+' ms';
+        const fresh = channel === 1 && framePort === 2 && available && v?.fresh && v.true_center_known &&
+          Number.isFinite(delay) && Number.isFinite(v.sample_age_ms) && v.sample_age_ms + delay < 350 && robotLive.hasState;
+        details.textContent = !robotLive.playingVideo ? '' : source + (c?.stream_restarts ? ' · 车端重选 '+c.stream_restarts+' 次' : '') + (channel === 1 ?
+          (fresh ? (v.centered ? ' · 已居中（观察）' : ' · 偏差 '+v.horizontal_error_px+' px') : ' · 暂无可靠中心') : '');
+      }
       rotation.hidden = channel !== 1;
       rotation.setAttribute('aria-pressed', String(camera2Rotated));
       cameraImage.classList.toggle('camera-rotated', framePort === 2 && camera2Rotated);

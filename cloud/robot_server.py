@@ -283,9 +283,9 @@ def create_app(settings=None):
     @app.get('/spray-bench/<asset>')
     def bench_asset(asset):
         browser()
-        if asset not in ('bench.js', 'bench.css', 'wheel_status.js', 'limits.html', 'limits.js'):
+        if asset not in ('field.html', 'field.js', 'field.css', 'bench.js', 'bench.css', 'wheel_status.js', 'limits.html', 'limits.js'):
             abort(404)
-        if asset == 'limits.html':
+        if asset in ('limits.html', 'field.html'):
             html = (bench_web / asset).read_text(encoding='utf-8')
             return html.replace('<html lang="zh-CN">', '<html lang="zh-CN" data-cloud="true">', 1)
         return send_from_directory(bench_web, asset)
@@ -443,7 +443,8 @@ def create_app(settings=None):
     def select_camera():
         nonlocal camera, camera_at, lease
         sid = browser()
-        value = obj().get('port')
+        selection = obj()
+        value = selection.get('port')
         if type(value) is not int or value not in (1, 2):
             abort(400)
         now = time.monotonic()
@@ -451,6 +452,14 @@ def create_app(settings=None):
             expire(now)
             if lease and lease['sid'] != sid:
                 abort(409, '其他操作员正在操控')
+            if selection.get('check') is True:
+                expire_bench(now)
+                if (lease or bench_lease or bench_job or now - telemetry_at > DEVICE_FRESH
+                        or now - last_poll > DEVICE_FRESH or telemetry.get('armed') is not False
+                        or telemetry.get('stm32_online') is not True or telemetry.get('estop') is not False
+                        or telemetry.get('lan_control') or telemetry.get('spray_owns_control')
+                        or (ota and now < ota['until'])):
+                    abort(409, '设备离线、占用或未锁定，请先结束操控与台架任务')
             if camera != value:
                 lease = None
                 camera = value
@@ -587,6 +596,8 @@ def create_app(settings=None):
                 stage = diag.get('previous_stage') if isinstance(diag, dict) and diag.get('previous_valid') is True else None
                 context = '，上次阶段为' + stages[stage] if type(stage) is int and 0 <= stage < len(stages) else ''
                 record('ESP32 中断看门狗复位' + context + '，操控保持锁定', 'warn')
+            if sample.get('boot_id') != telemetry.get('boot_id') or now - telemetry_at > DEVICE_FRESH:
+                frames.clear()
             telemetry, telemetry_at = sample, now
             expire(now)
         return '', 204
@@ -699,12 +710,19 @@ def create_app(settings=None):
     @app.post('/api/v1/device/frame/<int:port>')
     def put_frame(port):
         device()
+        received = time.monotonic()
+        raw_age = request.headers.get('X-Source-Age-Ms', '0')
+        if not raw_age.isascii() or not raw_age.isdecimal() or len(raw_age) > 6:
+            abort(400)
+        captured = received - int(raw_age) / 1000
         jpeg = request.get_data(cache=False)
         if port not in (1, 2) or not (4 <= len(jpeg) <= MAX_JPEG and jpeg.startswith(b'\xff\xd8') and jpeg.endswith(b'\xff\xd9')):
             abort(400)
         with guard:
-            if camera == port:
-                frames[port] = (time.monotonic(), jpeg, next(frame_ids))
+            previous = frames.get(port)
+            if (camera == port and time.monotonic() - captured < VIDEO_FRESH
+                    and (not previous or captured > previous[0])):
+                frames[port] = (captured, jpeg, next(frame_ids))
         return '', 204
 
     return app

@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>树木涂白机器人 · 云端控制台</title>
-  <link rel="stylesheet" href="styles.css?v=20261208-dual-link">
-  <script defer src="live.js?v=20261201-camera-orientation"></script>
-  <script defer src="operator.js?v=20261201-camera-orientation"></script>
+  <link rel="stylesheet" href="styles.css?v=20261215-field">
+  <script defer src="live.js?v=20261215-field"></script>
+  <script defer src="operator.js?v=20261215-field"></script>
   <script defer src="wheel_status.js?v=20261208"></script>
   <script defer src="preview.js?v=20261208-dual-link"></script>
 </head>
@@ -47,7 +47,7 @@
         <button type="button" data-page="camera">摄像头</button>
         <button type="button" data-page="ota">固件升级</button>
         <button type="button" data-page="events">事件记录</button>
-        <a class="nav-link" href="/spray-bench/">喷涂台架 · 云端</a>
+        <a class="nav-link" href="/spray-bench/">单株作业</a>
         <a class="nav-link" href="http://192.168.4.1/">局域网直连</a>
       </nav>
       <div class="sidebar-bottom"><span id="operator-account">演示账号 · 操作员</span><button id="logout" type="button">退出登录</button></div>
@@ -61,6 +61,7 @@
       </div>
 
       <section id="overview" class="page" aria-labelledby="page-title">
+        <nav class="quick-field" aria-label="现场试验"><a href="/spray-bench/field.html#check">一键出车自检</a><a href="/spray-bench/">单株作业</a><button type="button" data-page="control">进入操控</button></nav>
         <article class="connection panel" aria-live="polite">
           <div><p class="eyebrow">设备连接</p><div class="connection-state"><span id="connection" class="badge"></span><span id="heartbeat" class="muted"></span></div></div>
           <dl class="links"><div><dt>ESP32 → 服务器</dt><dd id="cloud-link"></dd></div><div><dt>STM32 → ESP32</dt><dd id="stm-link"></dd></div><div><dt>无线信号</dt><dd id="rssi"></dd></div></dl>
@@ -104,8 +105,8 @@
           </div>
         </div>
         <div class="detail-grid operations">
-          <article class="panel control-panel"><h2>水泵与搅拌</h2><div class="control-actions"><button type="button" id="toggle-pump" class="secondary">开启水泵</button><button type="button" id="toggle-mixer" class="secondary">开启搅拌</button></div><p class="muted">关闭单项可继续测试另一项。</p></article>
-          <article class="panel control-panel"><h2>舵机与滑台</h2><div class="control-actions"><button type="button" data-servo="-1" class="secondary">舵机顺时针一步</button><button type="button" data-servo="1" class="secondary">舵机逆时针一步</button><button type="button" data-servo-hold="-1" class="secondary">长按顺时针</button><button type="button" data-servo-hold="1" class="secondary">长按逆时针</button></div><div class="control-actions"><label class="compact-field">驱动器脉冲/圈<input type="number" id="slide-ppr" min="1" max="100000" placeholder="待校准"></label><label class="compact-field">丝杆导程（mm/转）<input type="number" id="slide-lead" min="0.01" max="100" step="0.01" placeholder="待校准"></label></div><div class="control-actions"><button type="button" data-slide="A" class="secondary">长按方向 A</button><button type="button" data-slide="B" class="secondary">长按方向 B</button></div><p class="muted" id="actuator-note">滑台从行程中部开始测试，松手停止。</p></article>
+          <article class="panel control-panel"><h2>水泵与搅拌</h2><div class="control-actions"><button type="button" id="toggle-pump" class="secondary">开启水泵</button><button type="button" id="toggle-mixer" class="secondary">开启搅拌</button></div><p class="muted">单株喷涂请从「单株作业」启动。</p></article>
+          <details class="panel control-panel"><summary>手动调试 · 舵机与滑台</summary><div class="control-actions"><button type="button" data-servo="-1" class="secondary">舵机顺时针一步</button><button type="button" data-servo="1" class="secondary">舵机逆时针一步</button><button type="button" data-servo-hold="-1" class="secondary">长按顺时针</button><button type="button" data-servo-hold="1" class="secondary">长按逆时针</button></div><div class="control-actions"><label class="compact-field">驱动器脉冲/圈<input type="number" id="slide-ppr" min="1" max="100000" placeholder="待校准"></label><label class="compact-field">丝杆导程（mm/转）<input type="number" id="slide-lead" min="0.01" max="100" step="0.01" placeholder="待校准"></label></div><div class="control-actions"><button type="button" data-slide="A" class="secondary">长按方向 A</button><button type="button" data-slide="B" class="secondary">长按方向 B</button></div><p class="muted" id="actuator-note">滑台从行程中部开始测试，松手停止。</p></details>
         </div>
       </section>
 
@@ -144,7 +145,7 @@
     <article class="panel video-panel">
       <div class="video-toolbar"><h2>相机画面</h2><div role="group" aria-label="切换相机"><button type="button" data-channel="0" aria-pressed="true">前相机</button><button type="button" data-channel="1" aria-pressed="false">作业相机</button><button type="button" class="secondary" id="video-playback" aria-pressed="false">播放画面</button></div></div>
       <div class="video-screen"><img id="camera-image" alt="演示画面，使用机器人 CAD 图"><div id="video-message" hidden>等待新画面</div><span class="source-label">模拟画面</span></div>
-      <div class="video-details"><p class="muted" id="video-status">Hub 端口 1 · 演示预览</p><button type="button" class="secondary" id="camera-rotation" aria-pressed="false" hidden>旋转 180°</button></div>
+      <p class="muted" id="frame-health" aria-live="off"></p><div class="video-details"><p class="muted" id="video-status">Hub 端口 1 · 演示预览</p><button type="button" class="secondary" id="camera-rotation" aria-pressed="false" hidden>旋转 180°</button></div>
     </article>
   </template>
 </body>

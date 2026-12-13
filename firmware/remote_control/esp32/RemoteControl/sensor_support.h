@@ -12,6 +12,9 @@ static bool cameraDiagSeen=false;
 #pragma push_macro("HTTP_ANY")
 #undef HTTP_ANY
 #include "cameras.h"
+#ifdef TREE_CAMERA_STM32_HUB
+#include "brown_vision.h"
+#endif
 #include <esp_http_server.h>
 #pragma pop_macro("HTTP_ANY")
 #include <lwip/sockets.h>
@@ -36,6 +39,12 @@ static bool lanPreviewActive() {
  return active;
 }
 
+#ifdef TREE_CAMERA_STM32_HUB
+static unsigned lanVisionPort() {
+ // Only the work camera needs local vision. The front stream stays raw.
+ return lanPreviewActive() && lanPreview.camera==1 ? 2u : 0u;
+}
+#endif
 static bool renewLanPreview(uint32_t key,int camera) {
  const uint32_t now=millis();
  portENTER_CRITICAL(&lanPreviewMux);
@@ -131,6 +140,17 @@ static void sensorRoutes() {
 #ifdef TREE_SENSOR_USB
   cJSON *c=cameras_json();char *text=cJSON_PrintUnformatted(c);
   json+=text?text:"[]";free(text);cJSON_Delete(c);
+#ifdef TREE_CAMERA_STM32_HUB
+  brown_vision_stats_t v{};brown_vision_stats(&v);
+  const uint32_t now=(uint32_t)(esp_timer_get_time()/1000);
+  const bool valid=lanVisionPort()==2 && v.camera==2 && rc_visual_center_fresh(&v.center,now);
+  json+=",\"visual_center\":{\"observation_only\":true,\"fresh\":"+String(valid?"true":"false")+
+   ",\"centered\":"+(valid && rc_visual_centered(&v.center,now)?"true":"false")+
+   ",\"true_center_known\":"+(valid && v.center.exact?"true":"false")+
+   ",\"sample_age_ms\":"+(valid?String(now-v.center.at_ms):String("null"))+
+   ",\"horizontal_error_permille\":"+(valid && v.center.exact?String(v.center.error_permille):String("null"))+
+   ",\"streak\":"+String(valid?v.center.streak:0)+",\"processed\":"+String(v.processed)+"}";
+#endif
 #else
   json+="[]";
 #endif
@@ -162,7 +182,7 @@ static void sensorRoutes() {
    reply(409,"{\"error\":\"局域网首页正在预览，请先停止预览\"}");return;
   }
 #ifdef TREE_CAMERA_STM32_HUB
-  if(homepage && cloudControlActive()) {
+  if(homepage && (cloudControlActive() || (server.arg("check")=="1" && (token || mcuArmed || !mcuLive() || mcuEstop)))) {
    reply(409,"{\"error\":\"云端正在操控，请先退出云端遥控\"}");return;
   }
 #endif

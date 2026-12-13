@@ -10,6 +10,9 @@
 #include "freertos/task.h"
 #include "camera_link.h"
 #include "camera_link_esp.h"
+#include "stream_recovery.h"
+static stream_recovery_t recovery;
+static unsigned recoveries[2];
 #include "robot_pinmap.h"
 
 enum { SPI_READY_GPIO = ROBOT_ESP_CAMERA_SPI_READY, SPI_FRESH_MS = 1500, SPI_STOP_MS = 700 };
@@ -56,6 +59,7 @@ static void consume_frame(const camera_packet_t *p, int64_t now)
             uint8_t *old = completed;
             completed = assembling; assembling = old;
             frame_len = partial; frame_ms = now; ++frames[selected_slot];
+            stream_frame(&recovery, now);
         } else ++bad_packets;
         partial = 0;
     }
@@ -100,6 +104,16 @@ static void receiver(void *arg)
                 port_mask = hub_detected ? (p.data[9]&3u) : 0;
                 active_port = hub_detected ? p.data[10] : 1;
                 status_generation = p.frame;
+                /* A changed generation reopens the same child on the STM32.
+                   Never cycle a healthy USB link just because Wi-Fi is slow. */
+                if (stream_retry(&recovery, now, enabled && hub_detected &&
+                    selected_quality == CAMERA_QUALITY_LOW && usb_state == CAMERA_USB_STREAMING &&
+                    active_port == selected_slot + 1u && status_generation == command_generation &&
+                    (port_mask & (1u << selected_slot)))) {
+                    ++command_generation;
+                    ++recoveries[selected_slot];
+                    partial = frame_len = 0;
+                }
                 if (usb_state != CAMERA_USB_STREAMING || (hub_detected && active_port!=selected_slot+1u))
                     partial=frame_len=0;
             } else if (p.type == CAMERA_LINK_FRAME) {
@@ -139,6 +153,7 @@ void camera_spi_select(bool value, unsigned slot, unsigned quality)
     xSemaphoreTake(lock, portMAX_DELAY);
     if (enabled != value || (value && (hub_detected || selected_slot!=slot || selected_quality!=quality))) {
         enabled = value;
+        recovery = (stream_recovery_t){.since_ms=now_ms()};
         selected_slot=(uint8_t)slot;
         selected_quality=value?(uint8_t)quality:CAMERA_QUALITY_LOW;
         ++command_generation;
@@ -174,6 +189,7 @@ cJSON *camera_spi_status(int id)
     bool selected=enabled && selected_slot==slot;
     bool matching=active_port==slot+1u && (!hub_detected || status_generation==command_generation);
     const bool hub=hub_detected, diag=device_diag, have_frame=frame_len!=0;
+    const unsigned retries=recoveries[slot];
     const unsigned ports=hub_ports, quality=selected_quality, state=usb_state;
     const unsigned vid=root_vid, pid=root_pid, cls=root_class, child_v=child_vid,
                    child_p=child_pid, child_c=child_class, phase=child_phase;
@@ -184,6 +200,7 @@ cJSON *camera_spi_status(int id)
     cJSON *o = cJSON_CreateObject();
     cJSON_AddNumberToObject(o, "id", id);
     cJSON_AddStringToObject(o, "source", "stm32-spi");
+    cJSON_AddNumberToObject(o, "stream_restarts", retries);
     cJSON_AddBoolToObject(o, "spi_online", connected);
     cJSON_AddBoolToObject(o, "present", present);
     cJSON_AddNumberToObject(o, "usb_address", 0);

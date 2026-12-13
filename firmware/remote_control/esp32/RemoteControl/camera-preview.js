@@ -19,6 +19,7 @@
   let request = null;
   let timer = null;
   let expiration = null;
+  let retries = 0;
 
   function controls() {
     front.disabled = work.disabled = changing;
@@ -45,8 +46,9 @@
     request = null;
   }
 
-  async function pick(id) {
+  async function pick(id, recover = false) {
     if (changing || selected === id) return;
+    if (!recover) retries = 0;
     changing = true;
     ++generation;
     cancelFrame();
@@ -97,7 +99,12 @@
         lease = null;
         controls();
         clearImage("预览会话已结束");
-        message.textContent = "请重新选择一路摄像头。";
+        if (retries++ < 1 && !document.hidden) {
+          message.textContent = "预览过期，正在恢复原相机…";
+          timer = setTimeout(() => {
+            if (current === generation && !document.hidden) void pick(id, true);
+          }, 350);
+        } else message.textContent = "请重新选择一路摄像头。";
         return;
       }
       if (!response.ok) throw new Error(response.status === 403 ? "取图被车端拒绝（HTTP 403），请检查固件版本。" : "等待新帧（HTTP " + response.status + "）");
@@ -108,14 +115,19 @@
         candidate = URL.createObjectURL(await response.blob());
         const decoded = new Image();
         decoded.src = candidate;
-        await decoded.decode();
+        await Promise.race([decoded.decode(), new Promise((_, fail) => {
+          if (controller.signal.aborted) fail(new Error("解码超时"));
+          else controller.signal.addEventListener("abort", () => fail(new Error("解码超时")), {once:true});
+        })]);
         if (generation !== current || document.hidden) return;
         const remaining = started + 2000 - age - performance.now();
         if (remaining <= 0) throw new Error("等待新帧");
         if (picture) URL.revokeObjectURL(picture);
+        image.className = id === 1 ? "inverted" : "";
         image.src = picture = candidate;
         candidate = null;
         sequence = idHeader;
+        retries = 0;
         expiresAt = started + 2000 - age;
         image.hidden = false;
         placeholder.hidden = true;
