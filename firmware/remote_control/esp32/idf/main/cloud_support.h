@@ -22,7 +22,7 @@ struct BenchMessage {
 };
 struct Command {
     BenchMessage bench;
-    uint32_t grant, deadline, jogId;
+    uint32_t grant, deadline, jogId, stationEpoch;
     int left, right, upper, mode, value, camera, holdMode, holdValue;
     bool stale;
 };
@@ -36,6 +36,11 @@ bool scanPending=false;
 std::atomic<int> activeCamera{0};
 std::atomic<bool> benchTelemetryFast{false};
 std::atomic<int> lastPollHttp{0},lastTelemetryHttp{0};
+std::atomic<int> lastFrameHttp{0};
+std::atomic<uint32_t> uploadResets{0};
+std::atomic<uint32_t> stationEpoch{0};
+std::atomic<unsigned> lastDisconnectReason{0};
+uint32_t staRetries=0, lastStaRetry=0, transportHealthyAt=0;
 bool authorized=false, waitingArm=false, workersReady=false;
 uint32_t bootId=0;
 uint32_t armAt=0, rejectedGrant=0, lastJog=0, lastSnapshot=0, cameraAt=0;
@@ -56,6 +61,21 @@ bool benchOwned() {
 bool fresh(uint32_t now,uint32_t then,unsigned cap) {return now-then<cap;}
 bool before(uint32_t now,uint32_t until) {return (int32_t)(until-now)>0;}
 bool network() {return WiFi.status()==WL_CONNECTED && time(nullptr)>1700000000;}
+
+void onStationEvent(arduino_event_id_t event,arduino_event_info_t info) {
+    switch (event) {
+    case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+        lastDisconnectReason.store(info.wifi_sta_disconnected.reason);
+        [[fallthrough]];
+    case ARDUINO_EVENT_WIFI_STA_STOP:
+    case ARDUINO_EVENT_WIFI_STA_LOST_IP:
+    case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+        ++stationEpoch;
+        break;
+    default:
+        break;
+    }
+}
 
 void benchTick(const BenchMessage *message,uint32_t now) {
     if(message && benchKey && message->key==benchKey && message->leaseUntil && before(now,message->leaseUntil))
@@ -199,6 +219,13 @@ void captureSnapshot() {
       ",\"spray_receipt\":{\"id\":"+String(benchReceiptId)+",\"code\":"+String(benchReceiptCode)+
       ",\"seq\":"+String(benchReceiptSeq)+"}"+
       ",\"rssi_dbm\":"+String(WiFi.RSSI())+
+      ",\"network_health\":{\"command_http\":"+String(lastPollHttp.load())+
+      ",\"telemetry_http\":"+String(lastTelemetryHttp.load())+
+      ",\"frame_http\":"+String(lastFrameHttp.load())+
+      ",\"upload_resets\":"+String(uploadResets.load())+
+      ",\"station_epoch\":"+String(stationEpoch.load())+
+      ",\"last_disconnect_reason\":"+String(lastDisconnectReason.load())+
+      ",\"sta_retries\":"+String(staRetries)+"}"+
       ",\"hotspot_ipv4_sharing\":"+(hotspot::online.load()?"true":"false")+
       ",\"upper\":"+upperJSON()+",\"actuator_test\":"+testJSON()+
       ",\"tof\":"+sensorRangeJSON()+",\"encoders\":"+wheelStatusJSON()+",\"cameras\":";
@@ -288,11 +315,18 @@ int request(esp_http_client_handle_t h,const char *path,const char *mimetype=nul
 void commandTask(void *) {
     String response;
     esp_http_client_handle_t h=nullptr;
+    uint32_t clientEpoch=0;
     unsigned reconnectDelay=120;
     for (;;) {
-        if(!network()) {
+        const uint32_t epoch=stationEpoch.load();
+        const bool online=network();
+        if(!online || clientEpoch!=epoch) {
             lastPollHttp.store(0);
             if(h) {esp_http_client_cleanup(h);h=nullptr;}
+            clientEpoch=epoch;
+            reconnectDelay=120;
+        }
+        if(!online) {
             delay(250);
             continue;
         }
@@ -300,6 +334,7 @@ void commandTask(void *) {
         response="";
         const uint32_t start=millis();
         const int status=request(h,"/api/v1/device/command");
+        if(epoch!=stationEpoch.load()) continue;
         const uint32_t now=millis(), elapsed=now-start;
         cJSON *root=status==200?cJSON_Parse(response.c_str()):nullptr;
         lastPollHttp.store(status==200 && !root?0:status);
@@ -313,6 +348,7 @@ void commandTask(void *) {
         reconnectDelay=120;
         takeOtaOffer(cJSON_GetObjectItemCaseSensitive(root,"ota"));
         Command next{};
+        next.stationEpoch=epoch;
         next.camera=field(root,"camera",0,0,2);
         const uint32_t grant=(uint32_t)field(root,"grant",0,0,INT32_MAX);
         const bool granted=grant && (uint32_t)field(root,"boot_id",0,1,INT32_MAX)==bootId;
@@ -350,28 +386,58 @@ void commandTask(void *) {
 }
 
 void pushTask(void *) {
-    auto h=client();
+    esp_http_client_handle_t h=nullptr;
     auto *jpeg=(uint8_t*)heap_caps_malloc(maxJpeg,MALLOC_CAP_SPIRAM);
-    uint32_t lastReport=0,lastFrame=0,sentSequence[2]={};
+    uint32_t lastReport=0,lastFrame=0,clientEpoch=0,sentSequence[2]={};
+    const auto resetClient=[&]() {
+        if (!h) return;
+        esp_http_client_cleanup(h);
+        h=nullptr;
+        ++uploadResets;
+    };
     for (;;) {
         hotspot::tick(millis());
-        if (network()) {
-            uint32_t now=millis();
-            const bool benchTraffic=benchTelemetryFast.load();
-            if (!fresh(now,lastReport,benchTraffic?140:700)) {
-                lastReport=now;
-                xSemaphoreTake(snapshotLock,portMAX_DELAY);const String body=snapshot;xSemaphoreGive(snapshotLock);
-                if (body.length()) lastTelemetryHttp.store(request(h,"/api/v1/device/telemetry","application/json",body.c_str(),body.length()));
+        const uint32_t epoch=stationEpoch.load();
+        const bool online=network();
+        const uint32_t now=millis();
+        if (!online || clientEpoch!=epoch) {
+            resetClient();
+            lastTelemetryHttp.store(0);
+            lastFrameHttp.store(0);
+            clientEpoch=epoch;
+            lastReport=now-700;
+        }
+        if (!online) {
+            delay(250);
+            continue;
+        }
+        const bool benchTraffic=benchTelemetryFast.load();
+        const bool reportDue=!fresh(now,lastReport,benchTraffic?140:700);
+        if (reportDue) {
+            lastReport=now;
+            xSemaphoreTake(snapshotLock,portMAX_DELAY);const String body=snapshot;xSemaphoreGive(snapshotLock);
+            if (body.length()) {
+                if (!h) h=client();
+                const int status=request(h,"/api/v1/device/telemetry","application/json",body.c_str(),body.length());
+                if(epoch!=stationEpoch.load()) continue;
+                lastTelemetryHttp.store(status);
+                if (!status) resetClient();
             }
-            int port=activeCamera.load();
-            if (jpeg && port && !fresh(now,lastFrame,160)) {
-                uint32_t id=0;
-                size_t len=brown_vision_copy(port-1,jpeg,maxJpeg,&id);
-                if (len && id!=sentSequence[port-1]) {
-                    lastFrame=now;
-                    const char *path=port==1?"/api/v1/device/frame/1":"/api/v1/device/frame/2";
-                    if (request(h,path,"image/jpeg",(const char*)jpeg,len)==204) sentSequence[port-1]=id;
-                }
+        }
+        // Give the status upload the first new connection after a transport failure.
+        const int port=activeCamera.load();
+        const unsigned frameInterval=lastFrameHttp.load()==204?160:1000;
+        if (h && !reportDue && lastTelemetryHttp.load()==204 && jpeg && port && !fresh(now,lastFrame,frameInterval)) {
+            uint32_t id=0;
+            const size_t len=brown_vision_copy(port-1,jpeg,maxJpeg,&id);
+            if (len && id!=sentSequence[port-1]) {
+                lastFrame=now;
+                const char *path=port==1?"/api/v1/device/frame/1":"/api/v1/device/frame/2";
+                const int status=request(h,path,"image/jpeg",(const char*)jpeg,len);
+                if(epoch!=stationEpoch.load()) continue;
+                lastFrameHttp.store(status);
+                if (status==204) sentSequence[port-1]=id;
+                if (!status) resetClient();
             }
         }
         delay(30);
@@ -397,6 +463,10 @@ static void cloudStart() {
     }
     WiFi.mode(WIFI_AP_STA);
     WiFi.setMinSecurity(wifiPassword.isEmpty()?WIFI_AUTH_OPEN:WIFI_AUTH_WPA2_PSK);
+    // On association, choose among matching APs across channels by signal strength.
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+    WiFi.onEvent(onStationEvent);
     WiFi.setAutoReconnect(true);WiFi.setSleep(false);WiFi.begin(wifiName.c_str(),wifiPassword.c_str());
     configTime(0,0,"ntp.tencent.com","pool.ntp.org");
     do {bootId=esp_random()&0x7fffffffu;} while(!bootId);
@@ -405,6 +475,7 @@ static void cloudStart() {
     (void)brown_vision_start();
     workersReady=commandsStarted && telemetryStarted;
     authorized=workersReady;
+    transportHealthyAt=millis();
 }
 
 static void cloudTick(uint32_t now) {
@@ -428,8 +499,10 @@ static void cloudTick(uint32_t now) {
         if(bootTrial) cloudOtaTick(now);
         return;
     }
+    const uint32_t epoch=stationEpoch.load();
+    if (applied.grant && applied.stationEpoch!=epoch) stopAll();
     Command next{};
-    const bool gotCommand=xQueueReceive(incoming,&next,0)==pdTRUE;
+    const bool gotCommand=xQueueReceive(incoming,&next,0)==pdTRUE && next.stationEpoch==epoch;
     benchTick(gotCommand?&next.bench:nullptr,now);
     benchTelemetryFast.store(benchOwned() || (benchReceiptId && fresh(now,benchReceiptAt,2500)));
     if (gotCommand) {
@@ -467,6 +540,17 @@ static void cloudTick(uint32_t now) {
     brown_vision_select(activeCamera.load());
     if (!fresh(now,lastSnapshot,benchTelemetryFast.load()?80:220)) {lastSnapshot=now;captureSnapshot();}
     cloudOtaTick(now);
+    // Retry only the station interface, after both cloud transports have failed
+    // continuously. An application HTTP error alone does not warrant a radio reconnect.
+    if (!workersReady || lastPollHttp.load()!=0 || lastTelemetryHttp.load()!=0 || token || sprayToken ||
+        applied.grant || mcuArmed || testBusy() || sprayMaintenanceBlocked() || otaLocked || bootTrial ||
+        scanPending || (WiFi.status()==WL_CONNECTED && time(nullptr)<=1700000000)) {
+        transportHealthyAt=now;
+    } else if (!fresh(now,transportHealthyAt,30000) && (!staRetries || !fresh(now,lastStaRetry,90000))) {
+        lastStaRetry=now;
+        ++staRetries;
+        Serial.printf("CLOUD sta_reconnect=%lu started=%u\n",(unsigned long)staRetries,(unsigned)WiFi.reconnect());
+    }
 }
 
 static bool cloudRelay() {
@@ -515,10 +599,13 @@ static bool cloudRelay() {
 static void cloudDiagnostic() {
     if (!cloud::baseUrl.length()) return;
     const bool connected=WiFi.status()==WL_CONNECTED;
-    Serial.printf("CLOUD wifi=%u ip=%s ntp=%u http=%d remote=%u\n",
+    Serial.printf("CLOUD wifi=%u ip=%s ntp=%u http=%d remote=%u bssid=%s channel=%d rssi=%d post=%d video=%d epoch=%lu wifi_reason=%u upload_resets=%lu sta_retries=%lu\n",
       (unsigned)connected,connected?WiFi.localIP().toString().c_str():"-",
       (unsigned)(time(nullptr)>1700000000),connected?cloud::lastPollHttp.load():0,
-      (unsigned)cloud::authorized);
+      (unsigned)cloud::authorized,connected?WiFi.BSSIDstr().c_str():"-",connected?(int)WiFi.channel():0,
+      connected?(int)WiFi.RSSI():0,cloud::lastTelemetryHttp.load(),cloud::lastFrameHttp.load(),
+      (unsigned long)cloud::stationEpoch.load(),cloud::lastDisconnectReason.load(),
+      (unsigned long)cloud::uploadResets.load(),(unsigned long)cloud::staRetries);
 }
 
 static bool cloudOtaTrial() {return cloud::bootTrial;}
