@@ -1,5 +1,8 @@
 #pragma once
 #include <atomic>
+#include <utility>
+#include "control_recovery.h"
+#include "control_trace.h"
 #include <time.h>
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
@@ -31,6 +34,9 @@ String baseUrl, auth, wifiName, wifiPassword;
 QueueHandle_t incoming=nullptr;
 SemaphoreHandle_t snapshotLock=nullptr;
 String snapshot;
+std::atomic<bool> reportUrgent{false};
+bool controlChanged=false;
+uint32_t armAckMs=0,armTimeouts=0;
 String scanSsid;
 bool scanPending=false;
 std::atomic<int> activeCamera{0};
@@ -114,7 +120,11 @@ void benchTick(const BenchMessage *message,uint32_t now) {
 }
 
 void cancelGrant() {
-    if (applied.grant) rejectedGrant=applied.grant;
+    if (applied.grant) {
+        rejectedGrant=applied.grant;
+        controlChanged=true;
+        control_trace.stage=CONTROL_IDLE;
+    }
     applied={};waitingArm=false;lastJog=0;actuatorHoldMode=0;actuatorHoldValue=0;jogPhase="idle";
 }
 
@@ -199,10 +209,21 @@ bool console(const char *line) {
     Serial.println("Cloud configuration rejected");return true;
 }
 
-void captureSnapshot() {
+bool captureSnapshot(bool urgent) {
+    String trace;
+    for(unsigned i=0;i<previous_control.count;i++) {
+        if(i) trace+=',';
+        trace+=String(previous_control.addresses[i]);
+    }
     String report=String("{\"firmware\":\"")+FW_VERSION+"\""+
       ",\"boot_id\":"+String(bootId)+
       ",\"reset_reason\":"+String((int)esp_reset_reason())+
+      ",\"control_diag\":{\"previous_stage\":"+String(previous_control.stage)+
+      ",\"previous_valid\":"+(previous_control.magic?"true":"false")+
+      ",\"pc\":"+String(previous_control.pc)+",\"cpu\":"+String(previous_control.cpu)+
+      ",\"backtrace\":["+trace+"]"+
+      ",\"ack_ms\":"+String(armAckMs)+",\"timeouts\":"+String(armTimeouts)+"}"+
+      ",\"spray_owns_control\":"+(sprayOwnsControl() || sprayStopPending?"true":"false")+
       ",\"drive_max_duty\":"+String(driveLimit())+
       ",\"stm32_ota\":"+(stm32IapLive()&&mcuIapConfirmed?"true":"false")+
       ",\"stm32_slot\":"+String(stm32IapLive()?mcuIapSlot:0)+
@@ -274,7 +295,14 @@ void captureSnapshot() {
       ",\"sample_age_ms\":"+(brown.center.seen?String(centerNow-brown.center.at_ms):String("null"))+"}";
     report+="}";
     cJSON_free(encoded);cJSON_Delete(list);
-    xSemaphoreTake(snapshotLock,portMAX_DELAY);snapshot=report;xSemaphoreGive(snapshotLock);
+    // Only exchange ownership under the mutex. Free the superseded report outside it.
+    String old;
+    if(!report.length() || xSemaphoreTake(snapshotLock,0)!=pdTRUE) return false;
+    old=std::move(snapshot);
+    snapshot=std::move(report);
+    if(urgent) reportUrgent.store(true);
+    xSemaphoreGive(snapshotLock);
+    return true;
 }
 
 int field(const cJSON *root,const char *name,int fallback,int lower,int upperLimit) {
@@ -381,7 +409,7 @@ void commandTask(void *) {
             next.grant=grant;next.deadline=now+ttl-elapsed;
         }
         xQueueOverwrite(incoming,&next);cJSON_Delete(root);
-        delay(granted?40:80);
+        delay(granted && moving?40:80);
     }
 }
 
@@ -412,11 +440,16 @@ void pushTask(void *) {
             continue;
         }
         const bool benchTraffic=benchTelemetryFast.load();
-        const bool reportDue=!fresh(now,lastReport,benchTraffic?140:700);
-        if (reportDue) {
-            lastReport=now;
-            xSemaphoreTake(snapshotLock,portMAX_DELAY);const String body=snapshot;xSemaphoreGive(snapshotLock);
+        bool reporting=false;
+        if (reportUrgent.load() || !fresh(now,lastReport,benchTraffic?140:700)) {
+            String body;
+            xSemaphoreTake(snapshotLock,portMAX_DELAY);
+            body=std::move(snapshot);
+            reportUrgent.store(false);
+            xSemaphoreGive(snapshotLock);
             if (body.length()) {
+                lastReport=now;
+                reporting=true;
                 if (!h) h=client();
                 const int status=request(h,"/api/v1/device/telemetry","application/json",body.c_str(),body.length());
                 if(epoch!=stationEpoch.load()) continue;
@@ -427,7 +460,7 @@ void pushTask(void *) {
         // Give the status upload the first new connection after a transport failure.
         const int port=activeCamera.load();
         const unsigned frameInterval=lastFrameHttp.load()==204?160:1000;
-        if (h && !reportDue && lastTelemetryHttp.load()==204 && jpeg && port && !fresh(now,lastFrame,frameInterval)) {
+        if (h && !reporting && !reportUrgent.load() && lastTelemetryHttp.load()==204 && jpeg && port && !fresh(now,lastFrame,frameInterval)) {
             uint32_t id=0;
             const size_t len=brown_vision_copy(port-1,jpeg,maxJpeg,&id);
             if (len && id!=sentSequence[port-1]) {
@@ -450,6 +483,9 @@ static void cloudCancelGrant() {cloud::cancelGrant();}
 
 static void cloudStart() {
     using namespace cloud;
+    control_trace_init();
+    if(previous_control.magic) Serial.printf("PREVIOUS_CONTROL stage=%lu core=%lu pc=0x%08lx\n",
+        (unsigned long)previous_control.stage,(unsigned long)previous_control.cpu,(unsigned long)previous_control.pc);
     readConfig();
     readOtaTrial();
     if (!baseUrl.length()) return;
@@ -516,31 +552,48 @@ static void cloudTick(uint32_t now) {
             if (next.camera) cameras_select(next.camera-1,CAMERA_QUALITY_HIGH);
             else cameras_stop();
         }
-        if (!next.stale && (!authorized || token || localPreview || sprayOwnsControl() || otaLocked || scanPending || !mcuLive() || mcuEstop || !next.grant ||
+        const bool premature=(waitingArm || applied.grant!=next.grant) &&
+            (next.left || next.right || next.upper || next.jogId || next.holdMode);
+        if (!next.stale && (!authorized || token || localPreview || sprayOwnsControl() || sprayStopPending || premature || otaLocked || scanPending || !mcuLive() || mcuEstop || !next.grant ||
             !before(now,next.deadline) || next.grant==rejectedGrant)) {
             if (applied.grant) stopAll();
-            if (next.grant) rejectedGrant=next.grant;
+            if (next.grant && next.grant!=rejectedGrant) {rejectedGrant=next.grant;controlChanged=true;}
         } else if(!next.stale) {
             if (applied.grant!=next.grant) {
-                stopAll();cloudArmSeq=sendFrame(RC_ARM);
+                control_trace.stage=CONTROL_STOP;
+                stopAll();
+                control_trace.stage=CONTROL_ARM;
+                cloudArmSeq=sendFrame(RC_ARM);
+                control_trace.stage=CONTROL_WAIT;
                 waitingArm=true;armAt=now;
             }
             applied=next;
         }
     }
-    if (waitingArm && mcuArmed && (int16_t)(mcuStatusSeq-cloudArmSeq)>=0) waitingArm=false;
+    if (waitingArm) {
+        const auto result=rc_arm_result_at(now,armAt,cloudArmSeq,mcuStatusSeq,mcuArmed);
+        if (result==RC_ARM_OK) {
+            waitingArm=false;armAckMs=now-armAt;controlChanged=true;
+            control_trace.stage=CONTROL_READY;
+        } else if(result==RC_ARM_FAILED) {
+            ++armTimeouts;stopAll();
+        }
+    }
     if (!strcmp(jogPhase,"sent") && !testPending && mcuTestSeq==pendingTestSeq)
         jogPhase="confirmed";
-    if (applied.grant && (!authorized || token || localPreview || sprayOwnsControl() || otaLocked || scanPending || !mcuLive() || mcuEstop ||
+    if (applied.grant && (!authorized || token || localPreview || sprayOwnsControl() || sprayStopPending || otaLocked || scanPending || !mcuLive() || mcuEstop ||
         (testBusy() && !testLive()) || (testPending && !fresh(now,testQueuedAt,400)) ||
         !driveWithinLimit(applied.left,applied.right) || !before(now,applied.deadline) ||
-        (waitingArm ? !fresh(now,armAt,200) : !mcuArmed))) stopAll();
+        (!waitingArm && !mcuArmed))) stopAll();
     if (activeCamera.load() && (otaLocked || !fresh(now,cameraAt,2500))) {
         activeCamera.store(0);
         if (!token) cameras_stop();
     }
     brown_vision_select(activeCamera.load());
-    if (!fresh(now,lastSnapshot,benchTelemetryFast.load()?80:220)) {lastSnapshot=now;captureSnapshot();}
+    if (rc_snapshot_due(now,lastSnapshot,waitingArm || awaitingArm,controlChanged,benchTelemetryFast.load())) {
+        lastSnapshot=now;
+        if(captureSnapshot(controlChanged)) controlChanged=false;
+    }
     cloudOtaTick(now);
     // Retry only the station interface, after both cloud transports have failed
     // continuously. An application HTTP error alone does not warrant a radio reconnect.
@@ -558,7 +611,9 @@ static void cloudTick(uint32_t now) {
 static bool cloudRelay() {
     using namespace cloud;
     if (!applied.grant) return false;
-    if (waitingArm) {sendFrame(RC_DRIVE);return true;}
+    // STM32 starts at zero on ARM. Its own 300 ms lease outlasts our 200 ms ACK limit.
+    if (waitingArm) return true;
+    control_trace.stage=CONTROL_RELAY;
     const bool busy=testBusy();
     const bool servoHold=applied.holdMode==RC_TEST_SERVO && (mcuTestFlags&RC_TEST_SERVO_READY) &&
                          (applied.holdValue==-1 || applied.holdValue==1);

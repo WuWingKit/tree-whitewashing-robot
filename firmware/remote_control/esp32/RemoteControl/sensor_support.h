@@ -16,6 +16,7 @@ static bool cameraDiagSeen=false;
 #pragma pop_macro("HTTP_ANY")
 #include <lwip/sockets.h>
 #include "src/rc_camera_access.h"
+#include "control_recovery.h"
 extern const unsigned char sensor_page_start[] asm("_binary_index_html_start");
 extern const unsigned char sensor_page_end[] asm("_binary_index_html_end");
 static bool sensorsStarted=false;
@@ -28,18 +29,19 @@ struct LanPreviewLease {
 static LanPreviewLease lanPreview;
 
 static bool lanPreviewActive() {
+ const uint32_t now=millis();
  portENTER_CRITICAL(&lanPreviewMux);
- const bool active=lanPreview.key && (uint32_t)(millis()-lanPreview.refreshed)<LAN_PREVIEW_LEASE_MS;
+ const bool active=lanPreview.key && rc_preview_fresh(now,lanPreview.refreshed,LAN_PREVIEW_LEASE_MS);
  portEXIT_CRITICAL(&lanPreviewMux);
  return active;
 }
 
 static bool renewLanPreview(uint32_t key,int camera) {
- portENTER_CRITICAL(&lanPreviewMux);
  const uint32_t now=millis();
+ portENTER_CRITICAL(&lanPreviewMux);
  const bool active=key && lanPreview.key==key && lanPreview.camera==camera &&
-                   (uint32_t)(now-lanPreview.refreshed)<LAN_PREVIEW_LEASE_MS;
- if(active) lanPreview.refreshed=now;
+                   rc_preview_fresh(now,lanPreview.refreshed,LAN_PREVIEW_LEASE_MS);
+ if(active && now-lanPreview.refreshed<LAN_PREVIEW_LEASE_MS) lanPreview.refreshed=now;
  portEXIT_CRITICAL(&lanPreviewMux);
  return active;
 }
@@ -61,8 +63,9 @@ static uint32_t lanPreviewKey() {
 #endif
 static void sensorPreviewTick() {
 #ifdef TREE_SENSOR_USB
+ const uint32_t now=millis();
  portENTER_CRITICAL(&lanPreviewMux);
- const bool expired=lanPreview.key && (uint32_t)(millis()-lanPreview.refreshed)>=LAN_PREVIEW_LEASE_MS;
+ const bool expired=lanPreview.key && !rc_preview_fresh(now,lanPreview.refreshed,LAN_PREVIEW_LEASE_MS);
  if(expired) lanPreview={};
  portEXIT_CRITICAL(&lanPreviewMux);
  if(expired) (void)cameras_stop();
@@ -179,8 +182,9 @@ static void sensorRoutes() {
   esp_err_t e=cameras_select((int)id,(int)format);
   if(homepage && e==ESP_OK) {
    if(!key) key=1u+esp_random()%0x7fffffffu;
+   const uint32_t now=millis();
    portENTER_CRITICAL(&lanPreviewMux);
-   lanPreview={key,millis(),(int)id};
+   lanPreview={key,now,(int)id};
    portEXIT_CRITICAL(&lanPreviewMux);
    reply(202,String("{\"result\":\"ESP_OK\",\"lease\":")+String(key)+"}");
    return;

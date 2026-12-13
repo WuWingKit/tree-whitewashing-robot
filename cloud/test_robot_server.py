@@ -235,6 +235,40 @@ class RobotServerTest(unittest.TestCase):
         self.report(estop=True)
         self.assertEqual(self.read('/state').json['control_blocker'], 'estop')
 
+    def test_spray_interlock_does_not_prevent_bench_reentry(self):
+        self.online()
+        self.report(spray=dict(owner=False,state=9))
+        self.assertEqual(self.read('/state').json['control_blocker'], 'spray_active')
+        self.report(spray=dict(owner=True,state=0))
+        self.assertEqual(self.read('/state').json['control_blocker'], 'spray_active')
+        self.report(spray=dict(owner=False,state=0))
+        self.assertIsNone(self.read('/state').json['control_blocker'])
+        self.bench_report(spray_owns_control=True)
+        self.assertEqual(self.read('/state').json['control_blocker'], 'spray_active')
+        self.assertEqual(self.post('/operator/arm', {}).status_code, 409)
+        self.assertEqual(self.bench_reply('/spray',dict(op=1,arg=0),1).status_code, 202)
+
+    def test_watchdog_reboot_invalidates_grant_and_does_not_rearm(self):
+        self.online()
+        self.report(boot_id=10)
+        grant=self.arm()
+        first=self.device_poll()
+        self.assertEqual((first['grant'],first.get('left',0),first.get('right',0)),(grant,0,0))
+        self.assertFalse(self.read('/state').json['vehicle_confirmed'])
+        self.report(boot_id=10, armed=True, control_grant=grant)
+        self.assertTrue(self.read('/state').json['vehicle_confirmed'])
+        diag=dict(previous_valid=True,previous_stage=3,pc=0x40001234,cpu=1)
+        self.report(boot_id=11,reset_reason=5,control_diag=diag)
+        self.assertEqual(self.device_poll()['grant'],0)
+        self.assertEqual(self.drive(grant,1).status_code,409)
+        info=self.device.get('/api/v1/device/diagnostics',headers=self.device_headers).json
+        self.assertEqual((info['reset_reason'],info['control_diag']),(5,diag))
+        self.assertNotIn('grant',info)
+        self.report(boot_id=11,reset_reason=5,control_diag=diag)
+        warnings=[text for _,text,_ in self.read('/state').json['events'] if '看门狗' in text]
+        self.assertEqual(len(warnings),1)
+        self.assertIn('等待 STM32 确认',warnings[0])
+
     def test_ota_locks_control_and_checks_authorization_image_and_completion(self):
         self.online()
         data = dict(local_enable=True, stm32_online=True, estop=False, armed=False, cloud_ota=True)

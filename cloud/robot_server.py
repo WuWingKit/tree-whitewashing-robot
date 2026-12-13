@@ -180,6 +180,11 @@ def create_app(settings=None):
             return 'stm32_offline'
         if telemetry.get('lan_control') is True:
             return 'lan_control'
+        # Older vehicle versions expose only the raw bench owner and state.
+        spray = telemetry.get('spray')
+        if telemetry.get('spray_owns_control') is True or (isinstance(spray, dict) and
+                (spray.get('owner') is True or spray.get('state', 0) in range(1, 14))):
+            return 'spray_active'
         if telemetry.get('local_enable') is not True:
             return 'local_authorization'
         if camera not in frames or now - frames[camera][0] > VIDEO_FRESH:
@@ -575,6 +580,13 @@ def create_app(settings=None):
         with guard:
             if now - telemetry_at > DEVICE_FRESH:
                 record('设备上线')
+            if (sample.get('boot_id') != telemetry.get('boot_id') and
+                    sample.get('reset_reason') == 5):
+                diag = sample.get('control_diag')
+                stages = ('待机', '发送停止', '发送启用', '等待 STM32 确认', '确认完成', '操控转发')
+                stage = diag.get('previous_stage') if isinstance(diag, dict) and diag.get('previous_valid') is True else None
+                context = '，上次阶段为' + stages[stage] if type(stage) is int and 0 <= stage < len(stages) else ''
+                record('ESP32 中断看门狗复位' + context + '，操控保持锁定', 'warn')
             telemetry, telemetry_at = sample, now
             expire(now)
         return '', 204
@@ -607,7 +619,9 @@ def create_app(settings=None):
         device()
         with guard:
             now = time.monotonic()
-            return jsonify(**control_details(now), ota=ota_state(now), drive_max_duty=drive_max_duty(now))
+            return jsonify(**control_details(now), ota=ota_state(now), drive_max_duty=drive_max_duty(now),
+                           firmware=telemetry.get('firmware'), reset_reason=telemetry.get('reset_reason'),
+                           control_diag=telemetry.get('control_diag'))
 
     @app.get('/api/v1/operator/ota')
     def get_ota():

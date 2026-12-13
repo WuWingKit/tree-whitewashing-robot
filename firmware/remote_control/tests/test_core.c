@@ -4,6 +4,40 @@
 #include <string.h>
 #define ROBOT_WIRING_PROFILE 2
 #include "../stm32/App/board_config.h"
+#include "../esp32/idf/main/control_recovery.h"
+
+static void cloud_recovery_tests(void) {
+    rc_control_t c;
+    const uint32_t start=UINT32_MAX-20u;
+    rc_control_init(&c,start);
+    for(unsigned i=0;i<10000u;i++) {
+        uint32_t now=start+500u*i;
+        uint16_t seq=(uint16_t)(65535u+i*2u);
+        unsigned delay=i%251u;
+        rc_frame_t stop={RC_STOP,(uint16_t)(seq-1),0,0},arm={RC_ARM,seq,0,0};
+        assert(rc_control_command(&c,&stop,now));
+        assert(rc_control_command(&c,&arm,now));
+        assert(rc_arm_result_at(now,now,seq,stop.seq,1)==RC_ARM_PENDING);
+        assert(rc_arm_result_at(now,now,seq,seq,0)==RC_ARM_PENDING);
+        rc_control_tick(&c,now+delay);
+        assert(c.armed && !c.output[0] && !c.output[1] && !c.upper_output);
+        assert(rc_arm_result_at(now+delay,now,seq,c.last_seq,c.armed)==
+               (delay<200u ? RC_ARM_OK : RC_ARM_FAILED));
+        rc_control_tick(&c,now+RC_TIMEOUT_MS);
+        assert(!c.armed);
+    }
+    assert(rc_arm_result_at(4,UINT32_MAX,65535,0,1)==RC_ARM_PENDING);
+    assert(rc_arm_result_at(4,UINT32_MAX,0,0,1)==RC_ARM_OK);
+    assert(!rc_snapshot_due(1000,0,1,1,1));
+    assert(rc_snapshot_due(1,0,0,1,0));
+    assert(!rc_snapshot_due(449,0,0,0,0));
+    assert(rc_snapshot_due(450,0,0,0,0));
+    assert(rc_snapshot_due(80,0,0,0,1));
+    assert(rc_preview_fresh(10,11,4500));
+    assert(rc_preview_fresh(start+4499u,start,4500));
+    assert(!rc_preview_fresh(start+4500u,start,4500));
+    puts("PASS cloud ARM: 10000 simulated neutral starts, stale ACK, timeout, wrap and lease");
+}
 
 static void motor_mapping_tests(void) {
     const unsigned side[]=MOTOR_LOGICAL_SIDES;
@@ -210,4 +244,4 @@ static void actuator_tests(void) {
     rc_control_tick(&c,1340);assert(c.test_mode==RC_TEST_IDLE && c.armed);
     puts("PASS actuator: finite bursts, replay, hold renewal, release, interlocks and lease loss");
 }
-int main(void) {motor_mapping_tests();gpio_telemetry_tests();protocol_tests();control_tests();reverse_tests();sensor_frame_tests();upper_tests();actuator_tests();puts("All core tests passed.");return 0;}
+int main(void) {cloud_recovery_tests();motor_mapping_tests();gpio_telemetry_tests();protocol_tests();control_tests();reverse_tests();sensor_frame_tests();upper_tests();actuator_tests();puts("All core tests passed.");return 0;}

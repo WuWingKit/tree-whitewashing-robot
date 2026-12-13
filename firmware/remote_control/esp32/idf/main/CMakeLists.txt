@@ -15,6 +15,10 @@ if(ROBOT_WIRING_PROFILE EQUAL 2)
  target_compile_definitions(${COMPONENT_LIB} PRIVATE TREE_CAMERA_SPI=1)
  if(NOT TREE_CAMERA_TOPOLOGY STREQUAL "spi")
   target_compile_definitions(${COMPONENT_LIB} PRIVATE TREE_CAMERA_STM32_HUB=1)
+  target_sources(${COMPONENT_LIB} PRIVATE control_trace.c)
+  # Arduino provides the panic callback wrapper. IDF component builds need
+  # to route the panic entry to it as well as registering the callback.
+  target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
  endif()
 endif()
 # Selective Arduino Update also builds HttpsOTAUpdate.cpp, whose includes need

@@ -159,8 +159,10 @@ cJSON *camera_spi_status(int id)
 {
     static const char *states[] = {"waiting for camera", "enumerating", "ready", "streaming",
                                     "no supported MJPEG mode", "USB transfer failed"};
-    int64_t now = now_ms();
+    /* Only sample primitive fields while holding the SPI receiver mutex.
+       Building the cJSON tree allocates dozens of objects per camera. */
     xSemaphoreTake(lock, portMAX_DELAY);
+    int64_t now = now_ms();
     bool connected = ever_received && now - link_ms <= SPI_FRESH_MS;
     bool direct_ready=usb_state==CAMERA_USB_READY || usb_state==CAMERA_USB_STREAMING;
 #ifdef TREE_CAMERA_STM32_HUB
@@ -171,51 +173,58 @@ cJSON *camera_spi_status(int id)
     bool present=connected && (hub_detected?!!(port_mask&(1u<<slot)):(slot==0 && direct_ready));
     bool selected=enabled && selected_slot==slot;
     bool matching=active_port==slot+1u && (!hub_detected || status_generation==command_generation);
+    const bool hub=hub_detected, diag=device_diag, have_frame=frame_len!=0;
+    const unsigned ports=hub_ports, quality=selected_quality, state=usb_state;
+    const unsigned vid=root_vid, pid=root_pid, cls=root_class, child_v=child_vid,
+                   child_p=child_pid, child_c=child_class, phase=child_phase;
+    const unsigned w=width,h=height,period=interval,received=frames[slot],
+                   bad=bad_packets,total=transfers;
+    const int64_t age=now-frame_ms;
+    xSemaphoreGive(lock);
     cJSON *o = cJSON_CreateObject();
     cJSON_AddNumberToObject(o, "id", id);
     cJSON_AddStringToObject(o, "source", "stm32-spi");
     cJSON_AddBoolToObject(o, "spi_online", connected);
     cJSON_AddBoolToObject(o, "present", present);
     cJSON_AddNumberToObject(o, "usb_address", 0);
-    cJSON_AddBoolToObject(o, "hub_detected", connected && hub_detected);
-    cJSON_AddBoolToObject(o, "device_diagnostics", connected && device_diag);
-    if(connected && device_diag) {
-        cJSON_AddNumberToObject(o,"root_vid",root_vid);cJSON_AddNumberToObject(o,"root_pid",root_pid);
-        cJSON_AddNumberToObject(o,"root_class",root_class);
-        cJSON_AddNumberToObject(o,"child_vid",child_vid);cJSON_AddNumberToObject(o,"child_pid",child_pid);
-        cJSON_AddNumberToObject(o,"child_class",child_class);cJSON_AddNumberToObject(o,"child_phase",child_phase);
+    cJSON_AddBoolToObject(o, "hub_detected", connected && hub);
+    cJSON_AddBoolToObject(o, "device_diagnostics", connected && diag);
+    if(connected && diag) {
+        cJSON_AddNumberToObject(o,"root_vid",vid);cJSON_AddNumberToObject(o,"root_pid",pid);
+        cJSON_AddNumberToObject(o,"root_class",cls);
+        cJSON_AddNumberToObject(o,"child_vid",child_v);cJSON_AddNumberToObject(o,"child_pid",child_p);
+        cJSON_AddNumberToObject(o,"child_class",child_c);cJSON_AddNumberToObject(o,"child_phase",phase);
     }
-    cJSON_AddNumberToObject(o, "hub_ports", connected ? hub_ports : 0);
+    cJSON_AddNumberToObject(o, "hub_ports", connected ? ports : 0);
     cJSON_AddNumberToObject(o, "hub_port", slot+1);
-    cJSON_AddBoolToObject(o, "streaming", present && selected && matching && usb_state==CAMERA_USB_STREAMING);
-    cJSON_AddNumberToObject(o, "selected", selected ? selected_quality : -1);
-    if (matching && width && height) {
-        cJSON_AddNumberToObject(o, "width", width);
-        cJSON_AddNumberToObject(o, "height", height);
+    cJSON_AddBoolToObject(o, "streaming", present && selected && matching && state==CAMERA_USB_STREAMING);
+    cJSON_AddNumberToObject(o, "selected", selected ? (int)quality : -1);
+    if (matching && w && h) {
+        cJSON_AddNumberToObject(o, "width", w);
+        cJSON_AddNumberToObject(o, "height", h);
     }
-    cJSON_AddStringToObject(o, "error", !connected?"no SPI data from STM32":matching?states[usb_state]:present?"port connected":"waiting for camera");
-    cJSON_AddBoolToObject(o, "start_failed", selected && matching && (usb_state==CAMERA_USB_UNSUPPORTED || usb_state==CAMERA_USB_ERROR));
-    cJSON_AddNumberToObject(o, "frames", frames[slot]);
-    cJSON_AddNumberToObject(o, "bad_frames", bad_packets);
-    cJSON_AddNumberToObject(o, "spi_transfers", transfers);
-    if (frame_len && selected) cJSON_AddNumberToObject(o, "frame_age_ms", now - frame_ms);
+    cJSON_AddStringToObject(o, "error", !connected?"no SPI data from STM32":matching && state<sizeof states/sizeof states[0]?states[state]:present?"port connected":"waiting for camera");
+    cJSON_AddBoolToObject(o, "start_failed", selected && matching && (state==CAMERA_USB_UNSUPPORTED || state==CAMERA_USB_ERROR));
+    cJSON_AddNumberToObject(o, "frames", received);
+    cJSON_AddNumberToObject(o, "bad_frames", bad);
+    cJSON_AddNumberToObject(o, "spi_transfers", total);
+    if (have_frame && selected) cJSON_AddNumberToObject(o, "frame_age_ms", age);
     else cJSON_AddNullToObject(o, "frame_age_ms");
     cJSON *formats = cJSON_AddArrayToObject(o, "formats");
-    if (present && (hub_detected || (width && height))) {
+    if (present && (hub || (w && h))) {
         const char *profiles[] = {"流畅 · 最低分辨率", "均衡 · 优先 320×240", "清晰 · 最高 640×480"};
-        const unsigned count = hub_detected ? CAMERA_QUALITY_HIGH + 1u : 1u;
+        const unsigned count = hub ? CAMERA_QUALITY_HIGH + 1u : 1u;
         for (unsigned index = 0; index < count; ++index) {
             cJSON *f = cJSON_CreateObject();
             cJSON_AddItemToArray(formats, f);
             cJSON_AddNumberToObject(f, "index", index);
-            cJSON_AddNumberToObject(f, "width", hub_detected ? 0 : width);
-            cJSON_AddNumberToObject(f, "height", hub_detected ? 0 : height);
+            cJSON_AddNumberToObject(f, "width", hub ? 0 : w);
+            cJSON_AddNumberToObject(f, "height", hub ? 0 : h);
             cJSON_AddStringToObject(f, "encoding", "MJPEG");
-            if (hub_detected) cJSON_AddStringToObject(f, "label", profiles[index]);
-            cJSON_AddNumberToObject(f, "default_fps", matching && interval ? 10000000.0 / interval : 0);
+            if (hub) cJSON_AddStringToObject(f, "label", profiles[index]);
+            cJSON_AddNumberToObject(f, "default_fps", matching && period ? 10000000.0 / period : 0);
         }
     }
-    xSemaphoreGive(lock);
     return o;
 }
 esp_err_t camera_spi_jpeg(httpd_req_t *req, unsigned slot)

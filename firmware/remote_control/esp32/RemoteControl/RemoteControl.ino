@@ -274,10 +274,13 @@ void setup() {
     (unsigned long)esp_ota_get_running_partition()->address);
 }
 static void receiveSTM() {
-  unsigned budget=128;rc_frame_t f;
-  while(stm.available() && budget--) {
-    uint8_t byte=(uint8_t)stm.read();uartBytes++;
-    if(!rc_feed(&parser,byte,&f)) continue;
+  // HardwareSerial::read(buffer, size) uses a zero timeout. Keep the existing
+  // service budget but avoid locking and re-querying the driver for each byte.
+  uint8_t bytes[128];rc_frame_t f;
+  const size_t count=stm.read(bytes,sizeof bytes);
+  uartBytes+=count;
+  for(size_t i=0;i<count;++i) {
+    if(!rc_feed(&parser,bytes[i],&f)) continue;
     uartFrames++;
     sensorReceive(f);
     spraySnapshot(f);
