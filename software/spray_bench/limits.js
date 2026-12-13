@@ -88,7 +88,12 @@ async function poll() {
       {op:op.beat,arg:held?.long?1:0,token,seq:++seq}:null);
     if(at!==generation) return;
     status=sample;online=Boolean(sample.available && !sample.estop);
-    if(status.state===9) {token=0;pending=next=null;initializing=0;release();tell("滑台已停止，请检查状态后重新启用测试。");}
+    if(status.state===9 && pending?.operation!==op.enter) {
+      token=0;pending=next=null;initializing=0;release();tell("滑台已停止，请检查状态后重新启用测试。");
+    }
+    else if(pending?.operation===op.enter && pending.seq===status.enter_failed_seq) {
+      token=0;pending=next=null;initializing=0;release();tell("STM32 未确认进入台架，请核对车端状态后重试。");
+    }
     else if(pending?.seq===status.ack) {
       const done=pending;pending=null;
       if(status.result!==1) {initializing=0;release();tell("车端拒绝指令，请检查限位与会话状态。");}

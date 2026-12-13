@@ -533,7 +533,10 @@ void robot_control_poll(void) {
             frame.left|=RC_SPRAY_CFG_AUTONOMOUS;
 #endif
             if(spray_saved(&spray)) frame.left|=RC_SPRAY_CFG_STORED;
-            if(spray_saved(&spray) && !spray.low_set) frame.left|=RC_SPRAY_CFG_NEEDS_LOW;
+            if(spray_slide_saved(&spray)) {
+                frame.left|=RC_SPRAY_CFG_SLIDE_STORED;
+                if(!spray.low_set) frame.left|=RC_SPRAY_CFG_NEEDS_LOW;
+            }
             if(spray.hold_mode) frame.left|=RC_SPRAY_CFG_HOLDING;
             if(spray_ready(&spray)) frame.left|=RC_SPRAY_CFG_READY;
             frame.right=0;

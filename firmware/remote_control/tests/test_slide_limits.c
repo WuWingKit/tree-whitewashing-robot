@@ -97,6 +97,10 @@ int main(void) {
     record.direction|=4;assert(!spray_record_decode(&record,&profile));
     record.direction=60u<<8;assert(!spray_record_decode(&record,&profile));
     record.commit=0xffffffffu;assert(!spray_record_decode(&record,&profile));
+    record=(spray_record_t){SPRAY_FLASH_FORMAT,10,12345,0,75u<<8,0,0};
+    assert(spray_record_decode(&record,&profile) && profile.work_percent==75 && !profile.opened && !profile.closed);
+    record.format=SPRAY_FLASH_FORMAT_V1;record.direction=0;
+    assert(!spray_record_decode(&record,&profile)); /* the legacy format always contained a claw pair */
 
     setup();command(RC_SPRAY_AUTO_LIMITS,0);assert(b.state==SPRAY_SEEK_LOW);
     finish_homing();assert(b.state==SPRAY_CALIBRATE && b.high==span && b.position==0 && physical==0);
@@ -106,6 +110,9 @@ int main(void) {
     command(RC_SPRAY_WORK_PERCENT,75);assert(spray_work_end(&b)==750 && written.work_percent==75);
     command(RC_SPRAY_WORK_PERCENT,100);assert(spray_work_end(&b)==1000);
     command(RC_SPRAY_WORK_PERCENT,60);assert(b.result==RC_SPRAY_REJECTED && spray_work_end(&b)==1000);
+    refuse_save=true;command(RC_SPRAY_WORK_PERCENT,75);
+    assert(b.result==RC_SPRAY_REJECTED && b.reason==SPRAY_STOP_SAVE && spray_work_end(&b)==1000);
+    refuse_save=false;
     command(RC_SPRAY_WORK_PERCENT,50);command(RC_SPRAY_AUTO_DRY,1200);
     int32_t peak=0;
     for(unsigned n=0;n<8000 && b.state!=SPRAY_DONE;++n) {tick(true);if(physical>peak) peak=physical;}
@@ -149,6 +156,20 @@ int main(void) {
     assert(b.state==SPRAY_OFF && !pulses.active && !saves);
     setup();rc_slide_limits_sample(&switches,3,now);command(RC_SPRAY_AUTO_LIMITS,0);
     assert(b.result==RC_SPRAY_REJECTED && !spray_homing(&b));
-    puts("Slide limits: NC debounce, directional escape, partial pulse count, homing, ratios, legacy flash migration and claw preservation passed.");
+
+    setup();
+    b=(spray_bench_t){.state=SPRAY_OFF};command(RC_SPRAY_ENTER,0);
+    command(RC_SPRAY_WORK_PERCENT,75);
+    assert(b.result==RC_SPRAY_REJECTED && !saves);
+    command(RC_SPRAY_AUTO_LIMITS,0);finish_homing();
+    assert(physical==0 && b.low_set && b.position==0 && b.high==span && saves==1 && !servos);
+    assert(spray_slide_saved(&b) && !spray_saved(&b) && !spray_ready(&b));
+    command(RC_SPRAY_WORK_PERCENT,75);
+    assert(b.result==RC_SPRAY_OK && saves==2 && written.travel==span && written.work_percent==75);
+    b=(spray_bench_t){.state=SPRAY_OFF,.stored=written};command(RC_SPRAY_ENTER,0);
+    assert(b.high==span && spray_work_end(&b)==750 && !b.low_set && !spray_ready(&b));
+    command(RC_SPRAY_AUTO_DRY,1200);
+    assert(b.result==RC_SPRAY_REJECTED && b.state==SPRAY_CALIBRATE && !servos);
+    puts("Slide limits: NC debounce, homing, ratio settings, partial pulse accounting, slide-only save, reload and claw preservation passed.");
     return 0;
 }

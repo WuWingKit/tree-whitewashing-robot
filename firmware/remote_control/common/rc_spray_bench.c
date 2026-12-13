@@ -21,28 +21,35 @@ int32_t spray_work_end(const spray_bench_t *b) {
 }
 static uint16_t limit_flags(const spray_outputs_t *io) {return io->limits?io->limits():0;}
 
-static bool valid_profile(const spray_profile_t *p) {
-    return p->travel>=SPRAY_MIN_SPAN && p->travel<=RC_SPRAY_MAX_POSITION &&
-           p->opened>=SERVO_MIN && p->opened<=SERVO_MAX &&
-           p->closed>=SERVO_MIN && p->closed<=SERVO_MAX && p->opened!=p->closed && valid_percent(p->work_percent);
+static bool optional_servo_position(uint16_t position) {
+    return !position || (position>=SERVO_MIN && position<=SERVO_MAX);
 }
 
-bool spray_saved(const spray_bench_t *bench) {return valid_profile(&bench->stored);}
+static bool valid_slide_profile(const spray_profile_t *p) {
+    return p->travel>=SPRAY_MIN_SPAN && p->travel<=RC_SPRAY_MAX_POSITION &&
+           optional_servo_position(p->opened) && optional_servo_position(p->closed) &&
+           (!p->opened || !p->closed || p->opened!=p->closed) && valid_percent(p->work_percent);
+}
+
+bool spray_slide_saved(const spray_bench_t *bench) {return valid_slide_profile(&bench->stored);}
+bool spray_saved(const spray_bench_t *bench) {
+    return spray_slide_saved(bench) && bench->stored.opened && bench->stored.closed;
+}
 
 static bool profile_matches(const spray_bench_t *bench) {
-    return spray_saved(bench) && bench->high==bench->stored.travel &&
+    return spray_slide_saved(bench) && bench->high==bench->stored.travel &&
            bench->opened==bench->stored.opened && bench->closed==bench->stored.closed &&
            bench->up_a==bench->stored.up_a && percent(bench->work_percent)==percent(bench->stored.work_percent);
 }
 
 bool spray_ready(const spray_bench_t *bench) {
     return bench->low_set && bench->position>=0 && bench->position<=bench->high &&
-           profile_matches(bench);
+           spray_saved(bench) && profile_matches(bench);
 }
 
-static bool save_profile(spray_bench_t *bench, const spray_outputs_t *io) {
+static bool save_slide_profile(spray_bench_t *bench, const spray_outputs_t *io) {
     const spray_profile_t profile={bench->high,bench->opened,bench->closed,bench->up_a,percent(bench->work_percent)};
-    if(!bench->low_set || !valid_profile(&profile)) return true;
+    if(!bench->low_set || !valid_slide_profile(&profile)) return true;
     if(!profile_matches(bench)) {
         if(!io->save || !io->save(&profile)) {
             bench->reason=SPRAY_STOP_SAVE;
@@ -52,6 +59,10 @@ static bool save_profile(spray_bench_t *bench, const spray_outputs_t *io) {
     }
     bench->reason=0;
     return true;
+}
+
+static bool save_profile(spray_bench_t *bench, const spray_outputs_t *io) {
+    return !bench->opened || !bench->closed || save_slide_profile(bench,io);
 }
 
 bool spray_calibrating(const spray_bench_t *bench) {
@@ -139,10 +150,14 @@ static bool calibrate(spray_bench_t *bench, const spray_outputs_t *io,
         bench->low_set=false;bench->position=bench->high=0;
         bench->reason=0;
         return true;
-    case RC_SPRAY_WORK_PERCENT:
-        if(arg!=50 && arg!=75 && arg!=100) return false;
+    case RC_SPRAY_WORK_PERCENT: {
+        if((arg!=50 && arg!=75 && arg!=100) || !bench->low_set || bench->high<SPRAY_MIN_SPAN) return false;
+        const uint8_t previous=bench->work_percent;
         bench->work_percent=(uint8_t)arg;
-        return save_profile(bench,io);
+        if(save_slide_profile(bench,io)) return true;
+        bench->work_percent=previous;
+        return false;
+    }
     case RC_SPRAY_AUTO_LIMITS:
         if(arg || !io->limits || !io->slide_completed || (limit_flags(io)&3u)==3u) return false;
         bench->up_a=false; /* B=UP, A=DOWN on the fitted NC limit hardware. */
@@ -193,8 +208,9 @@ static bool calibrate(spray_bench_t *bench, const spray_outputs_t *io,
         }
         return save_profile(bench,io);
     case RC_SPRAY_SAVE:
-        return !arg && bench->low_set && bench->high && bench->opened && bench->closed &&
-               save_profile(bench,io);
+        return !arg && bench->low_set && bench->high>=SPRAY_MIN_SPAN &&
+               ((bench->opened && bench->closed) || bench->reason==SPRAY_STOP_SAVE) &&
+               save_slide_profile(bench,io);
     default: return false;
     }
 }
@@ -218,7 +234,7 @@ void spray_command(spray_bench_t *bench, const spray_outputs_t *io,
             bench->servo=servo;
             bench->up_a=true;
             bench->work_percent=100;
-            if(spray_saved(bench)) {
+            if(spray_slide_saved(bench)) {
                 bench->up_a=stored.up_a;
                 bench->high=stored.travel;
                 bench->opened=stored.opened;
@@ -286,7 +302,7 @@ static void home_tick(spray_bench_t *b,const spray_outputs_t *io,uint32_t now) {
     } else if(b->state==SPRAY_HOME_LOW && (f&RC_LIMIT_LOW_STABLE)) {
         b->position=0;b->high=b->measured;b->low_set=true;
         b->state=SPRAY_CALIBRATE;
-        b->result=save_profile(b,io)?RC_SPRAY_OK:RC_SPRAY_REJECTED;
+        b->result=save_slide_profile(b,io)?RC_SPRAY_OK:RC_SPRAY_REJECTED;
         return;
     }
     const bool up=b->state==SPRAY_RELEASE_LOW || b->state==SPRAY_SEEK_HIGH;

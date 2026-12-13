@@ -10,10 +10,10 @@ const reasons=["","手动停止","旧版控制心跳超时","急停触发","滑�
 const op={enter:1,heartbeat:2,exit:3,dir:4,jog:5,low:6,high:7,trim:8,
   open:9,close:10,rate:13,holdSlide:14,holdServo:15,reset:22,save:17,dry:18,wet:19,autoLimits:20,percent:21};
 const flags={low:16,high:32,open:64,close:128,pump:256,busy:512,upA:1024,paused:4096};
-const cfg={autonomous:1,saved:2,needsLow:4,holding:8,ready:16,limits:32};
+const cfg={autonomous:1,saved:2,needsLow:4,holding:8,ready:16,limits:32,slideSaved:64};
 const buttons=[...document.querySelectorAll("[data-trim]")];
 let token=0,sequence=0,generation=0,status={},online=false;
-let next=null,pending=null,held=null,afterEnter=null,stopping=false,stopAccepted=false;
+let next=null,pending=null,held=null,afterEnter=null,stopping=false,stopAccepted=false,homingRun=false;
 const has=key=>Boolean(status.flags&flags[key]);
 const set=key=>Boolean(status.config&cfg[key]);
 const idle=()=>status.state===1 || status.state===8;
@@ -44,14 +44,27 @@ function queue(operation,arg=0) {
   if(online && !document.hidden && !next && !pending && !stopping) next={operation,arg};
 }
 function calibrating() {
-  return online && set("autonomous") && token && idle() && !has("busy") &&
+  return online && set("autonomous") && token && status.owner && idle() && !has("busy") &&
     !set("holding") && !has("paused") && !next && !pending && !held && !stopping;
+}
+function canClaimBench() {
+  return online && set("autonomous") && !token && !status.owner && !pending && !next && !stopping &&
+    (idle() || status.state===0 || status.state===9);
+}
+function limitsReady() {
+  return set("limits") && status.limits?.available && (status.limits.flags&3)!==3;
+}
+function enterFor(operation,arg=0) {
+  if(!canClaimBench()) return;
+  tell("");
+  afterEnter={operation,arg};
+  sequence=0;
+  queue(op.enter);
 }
 function render() {
   renderWheelPID(online ? status.encoders : null);
   const calibration=calibrating();
-  const claim=online && set("autonomous") && !token && !status.owner && !pending && !next && !stopping &&
-    (idle() || status.state===0 || status.state===9);
+  const claim=canClaimBench();
   el("enter").disabled=!claim;
   el("enter").textContent=idle()?"继续标定":"进入台架标定";
   el("exit").disabled=!(online && token && idle() && !pending && !held && !stopping);
@@ -68,8 +81,9 @@ function render() {
   const downBlocked=Boolean((lf&16) || set("limits") && !limitReady || low && status.position<=0);
   el("limits").textContent=!limitReady?"限位状态未就绪":"下限位 PB7："+((lf&16)?"触发／线路断开":"释放")+
     " · 上限位 PB4："+((lf&32)?"触发／线路断开":"释放")+((lf&3)===3?" · 请检查两个开关接线":"");
-  el("autoLimits").disabled=!calibration || !set("limits") || !limitReady || (lf&3)===3;
-  el("workPercent").disabled=!calibration || !set("limits");
+  el("autoLimits").disabled=!(calibration || claim) || !limitsReady();
+  el("workPercent").disabled=!calibration || !set("limits") || !low || !has("high") ||
+    !(set("slideSaved") || set("saved")) || status.reason===8;
   el("workPercent").value=String(status.work_percent || 100);
   el("workRange").textContent="完整行程 "+(status.high || 0)+" 脉冲 · 工作行程 "+(status.work_end || 0)+
     " 脉冲（"+(status.work_percent || 100)+"%，从下限位向上）";
@@ -92,8 +106,9 @@ function render() {
     " · 最高点 "+(has("high")?"已记录":"待记录")+(status.high>0?"（行程 "+status.high+" 脉冲）":"");
   el("servoCalibration").textContent="张开 "+(has("open")?"已记录":"待记录")+" · 合拢 "+
     (has("close")?"已记录":"待记录")+(status.servo?" · 最近下发 "+status.servo:"");
-  el("saved").textContent=set("saved")?(set("needsLow")?"标定已保存。恢复作业前请重新对准最低点。":"标定已写入 STM32"):
-    "完成四项标定后自动写入 STM32";
+  el("saved").textContent=status.reason===8?"本次写入失败，已保存的参数仍保留。":
+    set("saved")?(set("needsLow")?"标定已保存。恢复作业前请重新对准最低点。":"标定已写入 STM32"):
+    set("slideSaved")?"滑台行程已保存。环臂开合仍需标定。":"等待保存滑台标定";
   if(cloud && status.device_online && !status.supported)
     el("readout").textContent="车辆已上线，等待支持云端台架的 ESP32 固件。";
   else if(cloud && status.device_online && !status.available)
@@ -160,9 +175,14 @@ async function poll() {
     if(at!==generation) return;
     status=sample;online=sample.available && !sample.estop;
     if(active() || (token && online && !status.owner && !pending)) { token=0; release(); }
-    if(status.state===9) {
+    if(status.state===9 && pending?.operation!==op.enter) {
       token=0;pending=next=afterEnter=null;release();stopping=false;
+      homingRun=false;
       tell((reasons[status.reason]||"车端已停机")+"。已保存的标定仍可使用，请先对准最低点。");
+    } else if(pending?.operation===op.enter && pending.seq===status.enter_failed_seq) {
+      token=0;pending=next=afterEnter=null;release();
+      transient=false;
+      tell("STM32 未确认进入台架。请检查急停、驱动和台架状态后重试。");
     } else if(pending && pending.seq===status.ack) {
       const completed=pending;pending=null;
       if(completed.operation===op.exit || startOp(completed.operation) && status.result===1) token=0;
@@ -170,8 +190,21 @@ async function poll() {
         afterEnter=null;release();tell(status.reason===8?"标定保存失败，请点击「重试保存」。":"车端拒绝指令，请核对当前状态。");
       } else if(completed.operation===op.enter && afterEnter) {
         const wanted=afterEnter;afterEnter=null;
-        if(set("ready")) queue(wanted.operation,wanted.arg);
+        const ready=wanted.operation===op.autoLimits?limitsReady():set("ready");
+        if(status.owner && idle() && ready) queue(wanted.operation,wanted.arg);
+        else tell("已进入台架，启动条件已变化，请核对车端状态。");
       }
+    }
+    if(homing()) homingRun=true;
+    if(homingRun && idle() && status.reason===8) {
+      homingRun=false;
+      transient=false;
+      tell("滑台已回到底部，行程写入失败。请点击「重试保存」。");
+    } else if(homingRun && idle() && has("low") && has("high") &&
+              (set("slideSaved") || set("saved")) && status.result===1) {
+      homingRun=false;
+      transient=false;
+      tell("滑台已回到底部，上下限已写入 STM32。");
     }
     if(stopping && stopAccepted && online && (status.state===0 || status.state===9) &&
       !has("busy") && !set("holding")) {stopping=false;tell("车端已停止。");}
@@ -196,6 +229,7 @@ async function poll() {
 async function stop() {
   const at=++generation;
   token=0;next=pending=afterEnter=null;release();
+  homingRun=false;
   stopping=true;stopAccepted=false;render();
   tell("正在发送停止指令。");
   try {
@@ -211,7 +245,11 @@ el("exit").onclick=()=>queue(op.exit);
 el("stop").onclick=stop;
 el("direction").onchange=()=>queue(op.dir,Number(el("direction").value));
 el("jogRate").onchange=()=>queue(op.rate,Number(el("jogRate").value));
-el("autoLimits").onclick=()=>queue(op.autoLimits);
+el("autoLimits").onclick=()=>{
+  if(!limitsReady()) return;
+  if(calibrating()) {tell("");queue(op.autoLimits);}
+  else enterFor(op.autoLimits);
+};
 el("workPercent").onchange=()=>queue(op.percent,Number(el("workPercent").value));
 for(const [id,dir] of [["up",1],["down",-1]]) {
   wirePress(el(id),op.jog,op.holdSlide,()=>{
@@ -232,7 +270,7 @@ el("start").onclick=()=>{
   if(el("wet").checked && !confirm("启用水泵并运行一次？启动后由 STM32 执行，掉线也会继续。")) return;
   const operation=el("wet").checked?op.wet:op.dry;
   if(token) queue(operation,Number(hz.value));
-  else {afterEnter={operation,arg:Number(hz.value)};sequence=0;queue(op.enter);}
+  else enterFor(operation,Number(hz.value));
 };
 for(const type of ["pointercancel","lostpointercapture","blur","pagehide"])
   window.addEventListener(type,release);

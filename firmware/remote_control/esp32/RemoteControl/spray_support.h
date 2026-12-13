@@ -1,8 +1,11 @@
 #pragma once
 
 static const uint32_t SPRAY_ACTIVE_LEASE_MS=800, SPRAY_CAL_LEASE_MS=8000, SPRAY_HOLD_LEASE_MS=280;
+static const uint32_t SPRAY_ENTER_RETRY_MS=150, SPRAY_ENTER_TIMEOUT_MS=1400;
 static uint32_t sprayToken=0,sprayWebAt=0,sprayMcuAt=0,sprayWebSeq=0;
 static uint16_t sprayFlags=0,sprayAck=0,sprayEnterSeq=0,sprayPending=0,sprayJogHz=0;
+static uint32_t sprayEnterAt=0,sprayEnterSentAt=0;
+static uint16_t sprayEnterFailedSeq=0;
 static uint8_t sprayResult=0,sprayReason=0,sprayPendingOp=0,sprayConfig=0;
 static uint32_t sprayHoldAt=0;
 static bool sprayHeld=false;
@@ -46,6 +49,10 @@ static bool sprayOwnsControl() {return sprayToken || (spraySeen && sprayState()!
 static void sprayCancelLease() {
     sprayToken=0;sprayEntering=false;sprayWaiting=false;sprayHeld=false;
 }
+static void sprayFailEntry() {
+    sprayEnterFailedSeq=sprayEnterSeq;
+    sprayCancelLease();
+}
 static int32_t sprayCounter(const rc_frame_t &frame) {
     const uint32_t bits=((uint32_t)(uint16_t)frame.right<<16)|(uint16_t)frame.left;
     return (int32_t)bits;
@@ -55,8 +62,12 @@ static void spraySnapshot(const rc_frame_t &frame) {
         spraySeen=true;sprayMcuAt=millis();
         sprayFlags=(uint16_t)frame.left;sprayAck=frame.seq;
         sprayResult=(uint8_t)frame.right;sprayReason=(uint8_t)((uint16_t)frame.right>>8);
-        if(sprayEntering && sprayAck==sprayEnterSeq && sprayCalibration() && sprayResult==RC_SPRAY_OK)
-            sprayEntering=false;
+        if(sprayEntering && sprayAck==sprayEnterSeq) {
+            if(sprayCalibration() && sprayResult==RC_SPRAY_OK) {
+                sprayEntering=false;
+                sprayWebAt=sprayMcuAt;
+            } else sprayFailEntry();
+        }
         if(sprayWaiting && sprayAck==sprayPending) {
             sprayWaiting=false;
             if(sprayAutonomous() && sprayResult==RC_SPRAY_OK &&
@@ -84,6 +95,7 @@ static String sprayJSON() {
       ",\"limits\":{\"available\":"+(sprayLimitsSeen && sprayLive() && millis()-sprayLimitsAt<700u?"true":"false")+
       ",\"flags\":"+String(sprayLimits)+"},\"work_percent\":"+String(sprayWorkPercent)+",\"work_end\":"+String(sprayWorkEnd)+
       ",\"owner\":"+(sprayToken?"true":"false")+
+      ",\"enter_failed_seq\":"+String(sprayEnterFailedSeq)+
       ",\"ack\":"+String(sprayAck)+",\"result\":"+String(sprayResult)+",\"reason\":"+String(sprayReason)+
       ",\"servo\":"+String(mcuServoTarget)+",\"wheel_left\":"+String(mcuLeft)+
       ",\"wheel_right\":"+String(mcuRight)+",\"encoders\":"+wheelStatusJSON()+"}";
@@ -118,7 +130,9 @@ static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq) {
         if(!resume) stopAll();
         do {sprayToken=esp_random()&0x7fffffffu;} while(!sprayToken);
         sprayWebAt=now;sprayWebSeq=0;sprayEntering=true;
-        sprayEnterSeq=sendFrame(RC_SPRAY,RC_SPRAY_ENTER);
+        do {sprayEnterSeq=++txSeq;} while(!sprayEnterSeq || sprayEnterSeq==sprayAck);
+        sprayEnterAt=sprayEnterSentAt=now;
+        sprayEnterFailedSeq=0;
         return {202,sprayEnterSeq,nullptr,false};
     }
     if(!owner || owner!=sprayToken || seq<=sprayWebSeq || now-sprayWebAt>=sprayLeaseLength())
@@ -179,17 +193,29 @@ static bool sprayRelay(uint32_t now) {
         return true;
     }
     if(!sprayToken) return sprayResumable() && sprayCalibration();
+    if(sprayEntering) {
+        if(otaLocked || mcuEstop || now-sprayEnterAt>=SPRAY_ENTER_TIMEOUT_MS) {
+            sprayFailEntry();
+        } else if(now-sprayEnterSentAt>=SPRAY_ENTER_RETRY_MS && mcuLive() && sprayLive() &&
+                  !mcuArmed && !mcuLeft && !mcuRight && !mcuUpperMask && !mcuTestMode) {
+            // Give STOP a chance to settle before asking the MCU to take the bench lease.
+            // Retry the same entry sequence, never any motion command.
+            writeFrame(rc_frame_t{RC_SPRAY,sprayEnterSeq,RC_SPRAY_ENTER,0});
+            sprayEnterSentAt=now;
+        }
+        return true;
+    }
     const bool active=sprayAutomatic() || sprayHoming();
     if(otaLocked || mcuEstop || (active && (!mcuLive() || !sprayLive())) ||
        now-sprayWebAt>=sprayLeaseLength() ||
-       (!sprayEntering && sprayLive() && (sprayState()==0 || sprayState()==9))) {
+       (sprayLive() && (sprayState()==0 || sprayState()==9))) {
         const bool preserve=sprayResumable() && sprayCalibration() && !active && !otaLocked && !mcuEstop;
         sprayCancelLease();
         if(!preserve) sendFrame(RC_STOP,SPRAY_STOP_LINK);
         return true;
     }
     if(sprayHeld && now-sprayHoldAt>=SPRAY_HOLD_LEASE_MS) sprayHeld=false;
-    if(!sprayEntering && mcuLive() && sprayLive())
+    if(mcuLive() && sprayLive())
         sendFrame(RC_SPRAY,RC_SPRAY_HEARTBEAT,sprayHeld?1:0);
     return true;
 }

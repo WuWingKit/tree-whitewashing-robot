@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 const root=new URL('../../../software/spray_bench/',import.meta.url);
-function page(name,cloud=false) {
+function page(name,cloud=false,deferEntry=false) {
   const elements=new Map(),events={},requests=[],timers=[];
   const element=id=>{
     if(!elements.has(id)) elements.set(id,{disabled:false,value:id==='steps'?'8':'400',textContent:'',hidden:false,
@@ -23,10 +23,17 @@ function page(name,cloud=false) {
       if(body && body.op!==undefined) {
         const op=Number(body.op),arg=Number(body.arg);
         if(op===2) return {ok:true,json:async()=>status};
-        status={...status,ack:++sequence,result:1};
+        ++sequence;
+        if(op===1 && deferEntry) {
+          status={...status,owner:true};
+          return {ok:true,json:async()=>({token:123,seq:sequence})};
+        }
+        status={...status,ack:sequence,result:1};
         if(op===1) status={...status,state:1,owner:true};
         if(op===3) status={...status,state:0,owner:false};
         if(op===13) status={...status,jog_hz:arg};
+        if(op===20) status={...status,state:10,flags:0};
+        if(op===21) status={...status,work_percent:arg,work_end:status.high*arg/100};
         return {ok:true,json:async()=>({token:123,seq:sequence})};
       }
       return {ok:true,json:async()=>status};
@@ -73,4 +80,41 @@ assert.match(main.element('readout').textContent,/测量至上限位/);
 main.run('status={...status,state:1,work_percent:75,work_end:750};render()');
 assert.match(main.element('workRange').textContent,/750/);
 main.element('reset').onclick();assert.equal(main.run('next.operation'),22);
-console.log('Slide pages: no motion on load, direction interlock/escape, stale status, test isolation and calibration controls passed.');
+
+for(const cloud of [false,true]) {
+  const p=page('bench.js',cloud,true);await p.settle();
+  p.status({state:9,reason:1});await p.run('poll()');
+  assert.equal(p.element('autoLimits').disabled,false);
+  assert.equal(p.element('workPercent').disabled,true);
+  p.element('autoLimits').onclick();await p.run('poll()');await p.run('poll()');
+  const motionOps=()=>p.requests.filter(r=>r.body && Number(r.body.op)!==2).map(r=>Number(r.body.op));
+  assert.deepEqual(motionOps(),[1],'one click first takes the session without asking the slide to move');
+  p.status({state:1,owner:true,ack:11,config:33,reason:0});await p.run('poll()');await p.run('poll()');
+  assert.deepEqual(motionOps(),[1,20],'matching STM32 acknowledgment starts homing without claw calibration');
+  assert.match(p.element('readout').textContent,/寻找下限位/);
+  assert.equal(p.element('workPercent').disabled,true);
+  p.status({state:1,owner:true,flags:48,config:97,position:0,high:1000,result:1});await p.run('poll()');
+  assert.match(p.element('notice').textContent,/已写入 STM32/);
+  assert.equal(p.element('workPercent').disabled,false);
+  for(const ratio of [50,75,100]) {
+    p.element('workPercent').value=String(ratio);
+    p.element('workPercent').onchange();await p.run('poll()');
+    assert.match(p.element('workRange').textContent,new RegExp(String(10*ratio)));
+  }
+  assert.deepEqual(motionOps(),[1,20,21,21,21]);
+
+  const rejected=page('bench.js',cloud,true);await rejected.settle();
+  rejected.element('autoLimits').onclick();await rejected.run('poll()');
+  rejected.status({enter_failed_seq:11,owner:false});await rejected.run('poll()');
+  assert.match(rejected.element('notice').textContent,/未确认进入台架/);
+  assert.equal(rejected.element('autoLimits').disabled,false);
+  assert(rejected.requests.every(r=>Number(r.body?.op)!==20),'entry failure never moves the slide');
+
+  const stale=page('bench.js',cloud,true);await stale.settle();
+  stale.element('autoLimits').onclick();await stale.run('poll()');
+  stale.status({state:1,owner:true,ack:11,limits:{available:true,flags:3}});await stale.run('poll()');
+  assert.equal(stale.element('autoLimits').disabled,true);
+  await stale.run('poll()');
+  assert(stale.requests.every(r=>Number(r.body?.op)!==20),'conflicting limits after entry prevent motion');
+}
+console.log('Slide pages: entry ACK and failure, one-click homing, saved travel ratios, stale limits and manual direction interlocks passed.');

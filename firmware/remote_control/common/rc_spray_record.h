@@ -11,9 +11,12 @@ typedef struct {
 static inline bool spray_record_decode(const spray_record_t *r,spray_profile_t *p) {
     const uint32_t opened=r->angles&0xffffu,closed=r->angles>>16;
     const uint32_t ratio=r->format==SPRAY_FLASH_FORMAT_V1?100u:(r->direction>>8)&255u;
+    const bool partial_allowed=r->format==SPRAY_FLASH_FORMAT;
     if(r->commit || (r->format!=SPRAY_FLASH_FORMAT && r->format!=SPRAY_FLASH_FORMAT_V1) ||
        r->travel<16 || r->travel>RC_SPRAY_MAX_POSITION ||
-       opened<600 || opened>2400 || closed<600 || closed>2400 || opened==closed ||
+       (opened?(opened<600 || opened>2400):!partial_allowed) ||
+       (closed?(closed<600 || closed>2400):!partial_allowed) ||
+       (opened && closed && opened==closed) ||
        (r->format==SPRAY_FLASH_FORMAT_V1?r->direction>1u:(r->direction&~0xff01u)!=0) ||
        (ratio!=50 && ratio!=75 && ratio!=100)) return false;
     *p=(spray_profile_t){(int32_t)r->travel,(uint16_t)opened,(uint16_t)closed,

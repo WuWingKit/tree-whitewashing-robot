@@ -60,6 +60,7 @@ void spray_command(spray_bench_t *bench, const spray_outputs_t *io,
 void spray_tick(spray_bench_t *bench, const spray_outputs_t *io, bool estop, uint32_t now);
 bool spray_ready(const spray_bench_t *bench);
 bool spray_saved(const spray_bench_t *bench);
+bool spray_slide_saved(const spray_bench_t *bench);
 bool spray_homing(const spray_bench_t *bench);
 int32_t spray_work_end(const spray_bench_t *bench);
 
