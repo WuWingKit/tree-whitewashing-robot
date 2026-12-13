@@ -1,0 +1,79 @@
+{
+  "version": "0.7.40-slide-limits",
+  "base_commit": "a36b7ea2f7c70008f57fe161da3f1f79e2004d8a",
+  "date": "2026-12-13",
+  "source_recovery": "ESP32 build inputs and embedded UI from the successful 2026-12-12 build; unchanged STM32 limit sources.",
+  "excluded": [
+    "unflashed 0.7.41 homepage camera preview",
+    "unflashed bench session confirmation changes",
+    "sensor bench experiments"
+  ],
+  "firmware": {
+    "esp32_app_v0740.bin": {
+      "size": 1287248,
+      "sha256": "e1ead98aad38af25b47a6a503c6c4538f51527ce8a9f11e5f26372d8b8287500"
+    },
+    "stm32_ota_pid.bin": {
+      "size": 80092,
+      "sha256": "8e9c2c02c5b95e562c834f82172403ef727ceb3012bb9416b2e0587a859b6dff"
+    }
+  },
+  "source_sha256": {
+    "cloud/robot_server.py": "8b934959eeb75c5ad39f7dcc9cd0c82faee440c1ce36dce9705ddd22f8e92ee1",
+    "cloud/test_robot_server.py": "59ef963198871d95e86b5b298aa26aa8ccc9a0bf5e45062abe8d7f7685e0187a",
+    "firmware/remote_control/common/rc_protocol.h": "05d877bfe88c1885ee716ca87f7729b221f310e928adab3baf627b43f75ecaee",
+    "firmware/remote_control/common/rc_spray_bench.c": "f0f2cc8429dccb74262064ff637098418efd5d417794615a501e7cd17289b0b1",
+    "firmware/remote_control/common/rc_spray_bench.h": "be7b6334922fdaf58173e389a9db18327fcc1c2742f54d16910bda4b779f025d",
+    "firmware/remote_control/common/rc_slide_limits.h": "5b42a46c915cf885fd5ddbcd43116b15c7ea6f7bca08fdda4bf714a5a3fe3149",
+    "firmware/remote_control/common/rc_slide_pulses.h": "2e46d36b435f0049138a2b85f66d79b1e13128c5ded8f1629d27af1276068204",
+    "firmware/remote_control/common/rc_spray_record.h": "0115c8c05d1d23a4f610bc614d8662dd11482360f66091fe4a356eaa8d95a33e",
+    "firmware/remote_control/stm32/App/main.c": "2a8bbe487dcf2cb8b216bfeaca27842ff5273ecfd46ce58a9deaf395f525d276",
+    "firmware/remote_control/stm32/App/spray_store.h": "0444c6671e668b27a4d055a71e3fba95e0922a11f1914b557058e9f2f3f569b9",
+    "firmware/remote_control/stm32/App/slide_axis.h": "2a74fc65e33b6f8e38823d8cd4dbc9f071ec1cb3930994f1f299865df624ed3a",
+    "firmware/remote_control/tests/test_spray_bench.c": "bb91f49df04db2defa72aa2c289380ffb7fd223a48a43f937c6b7a784721087d",
+    "firmware/remote_control/tests/test_slide_limits.c": "f4dc80fc26c6d55ffa670391d034d0bba3d394dc97a858e669c48f4f38864ec5",
+    "firmware/remote_control/tests/test_slide_web.mjs": "300bf964f67e1bb369695cd105a87c02a87b97bb9344dbc04fec1e892d8295a1",
+    "firmware/remote_control/tests/test_web.mjs": "cc4123c8d24a3ad0242d2c0cf8c8355f59ea82c313a6c0a7bb1cd0dd706adc93",
+    "firmware/remote_control/tools/test_core.py": "10d6c6fd602f7d50ccca4fd6ebc66451e83c2d9272fb36c7a6db524d76ad0d5c",
+    "firmware/remote_control/validation/20261210/slide_limits_offline.json": "982fb9977815a9129cbe82b7e37b60b60bfd07388a8355e4714dcd3e657e9277",
+    "firmware/remote_control/validation/20261212/slide_limits_ota.json": "0b434190842a7e871806d325d5d2545d7233ceae91b88b1b204342ed719622cf",
+    "software/spray_bench/serve.py": "b8afa37e99855aa09837930679a19985f25e690bf12ae13fd1eed144d65ea06f",
+    "firmware/remote_control/esp32/RemoteControl/ota_support.h": "619ff6e9a990397b03c6b79685acb81ab8deb66a9eaa0bcbe3dd21ecc98332fe",
+    "firmware/remote_control/esp32/RemoteControl/sensor_support.h": "ea6df608e14d1b66d4a76892b52b9f5df11593d9e89863a981e427fd77510adb",
+    "firmware/remote_control/esp32/RemoteControl/spray_support.h": "97bf8bae86453af25d9f0d6e68b4f41fad4cc3486c275e59cf53d8150bd35b1c",
+    "firmware/remote_control/esp32/RemoteControl/RemoteControl.ino": "74c84ee5f6fc448399d933887d50cdd783331a5c3895679658963829b09e7409",
+    "firmware/remote_control/esp32/idf/main/cloud_support.h": "fdd25ce6e9ef4583deaf88ee09e5a4730cb9a2f0cfba365ae25ee7bbb07b952c",
+    "firmware/remote_control/esp32/RemoteControl/index.html": "8c92283aa723307f1b557e9ddc155ab010d897573c50aa86c7d0585c2d2b3107",
+    "software/spray_bench/index.html": "6b7741c94b75df4550b0d7f1cb7975ca9a22e4e2790b9616890754178fcbf741",
+    "software/spray_bench/bench.js": "4bf04104a552e9877f2a5aa55210a576927939a72bd67b9dd1a8965096cb45d1",
+    "software/spray_bench/bench.css": "0136e348887404736ed1babe74744b0d5e429185859931f9957fab92b8747e5e",
+    "software/spray_bench/wheel_status.js": "0704e16bea1c9e08dba21db9794a708a195c8043b14d7728a3926b5acea58be3",
+    "software/spray_bench/limits.html": "7b14e3e4711ac6a5fc950f864d1df4f3338829015f43b6b9c1b2552e833f74a9",
+    "software/spray_bench/limits.js": "49f48a42d73b2a414f99060dce1c4695fd08e11296186ec1625d9eca4d66b845",
+    "firmware/remote_control/tools/prepare.py": "413a4f8d257beb9f0d05da059aea01b068bce34606c14835e126e85244619ed2",
+    "firmware/remote_control/releases/v0.7.40/manifest.json": "67c4002dc66a16f44f4266f9c0d1229cc47926d012c8dcbb65b2383a462e8ddf"
+  },
+  "binary_distribution": "local-only; public metadata includes original SHA-256 digests",
+  "hash_normalization": "SHA-256 of bytes with CRLF normalized to LF",
+  "verification": {
+    "esp32_build_inputs_match": true,
+    "embedded_homepage_matches": true,
+    "embedded_bench_assets_match": true,
+    "embedded_limit_assets_match": true,
+    "original_firmware_digests_verified": true,
+    "excluded_unflashed_changes": true,
+    "native_suites": [
+      "core",
+      "spray",
+      "slide"
+    ],
+    "browser_suites": [
+      "test_slide_web.mjs",
+      "test_web.mjs"
+    ],
+    "cloud_unit_tests_passed": 20,
+    "source_python_syntax": "passed",
+    "board_commands_sent": false,
+    "server_deployed": false
+  }
+}

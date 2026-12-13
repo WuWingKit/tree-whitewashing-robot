@@ -39,6 +39,8 @@ CAD 图展示了 90° 车头相机、70° 右侧作业相机和三只 ToF 传感
 
 ## 当前实车状态
 
+**当前发布与实车确认版本：ESP32 `0.7.40-slide-limits`，STM32 四轮 PID，B 槽、第 8 代**（2026-12-12 云端 OTA 成功）。本次同步包含 PB7/PB4 上下限位方向保护、独立限位测试页、3600 Hz 一键全行程标定和 50%／75%／100% 工作行程选择，保留已保存的夹爪参数；ESP32 云端解析已支持操作码 20～22。**用户已确认手动限位测试通过，一键自动标定尚未完成实车验证**。仓库更新不等于服务器部署；尚未烧录的 0.7.41 首页相机预览及后续标定会话修改未包含在本版。[版本与固件摘要](firmware/remote_control/releases/v0.7.40/README.md) · [烧录记录](firmware/remote_control/validation/20261212/slide_limits_ota.json) · [限位测试步骤](software/spray_bench/README.md)
+
 V4.2 样车已在 **2026-12-08** 完成双板 OTA。ESP32 回报 **`0.7.29-dual-link-pid`**，STM32 确认在 **A 槽、序号 7** 运行 PID 版。固件源码对应 [`87f7934`](https://github.com/WuWingKit/tree-whitewashing-robot/commit/87f7934)。 [OTA 与遥测验证记录](firmware/remote_control/validation/20261208/dual_link_pid.json)
 
 **2026-12-10**，ESP32 画质预览版 **`0.7.38-cloud-image-quality`** 已经云端 OTA 确认，STM32 仍为 **A 槽、序号 7**。本次更新覆盖图像处理和目标标记，不代表重新完成了行驶、喷涂循环或传输稳定性验证。[画质验证记录](firmware/remote_control/validation/20261210/image_quality.json)

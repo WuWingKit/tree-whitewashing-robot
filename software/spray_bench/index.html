@@ -10,6 +10,7 @@
 <main>
 <header>
 <h1>喷涂台架</h1>
+<p><a href="limits.html">打开独立限位测试页 →</a></p>
 <p class="muted" data-cloud-only><a href="/">返回云端控制台</a> · <a href="http://192.168.4.1/spray-bench/">切换到局域网台架</a></p>
 <p class="muted" data-vehicle-only><a href="/">返回局域网操控</a> · <a href="https://robot.qianban.cloud/spray-bench/">切换到云端台架</a></p>
 <p class="muted" data-cloud-only>通过云端连接。确认底盘动力已断开，现场有人看护，并留出环臂和滑台的活动空间。</p>
@@ -17,20 +18,23 @@
 <div class="row">
 <button id="enter" class="primary">进入台架标定</button>
 <button id="exit" disabled>退出台架</button>
-<button id="reset" disabled>重新标定</button>
+<button id="reset" disabled>重标滑台（保留夹爪）</button>
 <button id="stop" class="danger">立即停止</button>
 </div>
 </header>
 <div class="grid">
 <section>
 <h2>滑台校准</h2>
+<p id="limits" role="status">等待限位状态</p>
+<div class="row"><button id="autoLimits" class="primary" disabled>一键标定上下限位 · 3600 Hz</button></div>
+<p class="muted">先在独立页面验证两个开关。自动标定：下降找下限位 → 向上释放开关 → 上升测量全行程 → 返回下限位。夹爪和水泵不动作。</p>
 <div class="row">
 <label>上升方向 <select id="direction" disabled><option value="1">A</option><option value="0">B</option></select></label>
 <label>每次步数 <select id="steps"><option>1</option><option>8</option><option>40</option><option selected>128</option><option id="coarse">256</option></select></label>
 <label>点动频率 <select id="jogRate" disabled><option>200</option><option>400</option>
 <option selected>800</option><option>1200</option><option>1800</option><option>2400</option><option>3600</option></select> Hz</label>
 </div>
-<p class="muted">先点几步确认方向，距机械两端留出余量。轻点走一小段，长按持续移动，松开后停止续发。</p>
+<p class="muted">B 上升、A 下降。原手动标定流程仍可使用；已有完整行程时，每次重新上电只需下降触发下限位，再确认最低点。触发一端只阻止朝该端移动。</p>
 <div class="row">
 <button id="down" disabled>下降</button><button id="up" disabled>上升</button>
 <button id="low" disabled>记录最低点</button><button id="high" disabled>记录最高点</button>
@@ -53,10 +57,12 @@
 <section class="summary">
 <h2>单次喷涂流程</h2>
 <div class="row">
+<label>工作行程 <select id="workPercent" disabled><option value="50">50%</option><option value="75">75%</option><option value="100" selected>100%</option></select></label>
 <label>滑台频率 <input id="hz" type="number" min="200" max="3600" value="1200"> Hz</label>
 <label><input id="wet" type="checkbox"> 启用水泵</label>
 <button id="start" class="primary" disabled>运行一次</button>
 </div>
+<p id="workRange" class="muted">工作行程从下限位起算，完整标定行程单独保存。</p>
 <p class="muted">先空跑一轮。只有上升喷涂段才会给水泵发出开启指令。启动后由 STM32 独立运行，网页断开后仍会继续。轴位置按已发脉冲估算。</p>
 <p id="saved" class="muted"></p>
 <button id="save" hidden disabled>重试保存</button>

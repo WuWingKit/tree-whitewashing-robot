@@ -13,6 +13,8 @@ button{cursor:pointer;touch-action:manipulation} button:disabled{opacity:.44;cur
 .danger{background:#9e2929;border-color:#9e2929;color:white}
 input[type=number]{width:108px} #notice{min-height:25px;color:#743116}
 #readout{font-variant-numeric:tabular-nums}
+.limit-active{color:#9e2929;font-weight:650}
+#up,#down{min-width:130px;min-height:48px;touch-action:none}
 .summary{margin-top:14px}
 [data-cloud-only]{display:none}
 [data-cloud] [data-cloud-only]{display:block}

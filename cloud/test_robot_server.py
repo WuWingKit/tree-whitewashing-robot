@@ -145,6 +145,21 @@ class RobotServerTest(unittest.TestCase):
         self.assertNotIn('spray',self.device_poll())
         self.assertEqual(self.post('/spray',dict(op=5,arg=40,token=old,seq=2)).status_code, 409)
 
+    def test_slide_limit_page_and_calibration_commands(self):
+        with self.browser.get('/spray-bench/limits.html', base_url=self.origin) as response:
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(b'data-cloud="true"', response.data)
+            self.assertIn(b'limits.js', response.data)
+        self.assertEqual(self.device.get('/spray-bench/limits.html', base_url=self.origin).status_code, 401)
+        self.online()
+        self.bench_report()
+        key = self.bench_reply('/spray', dict(op=1,arg=0), 1).json['token']
+        for seq, (op, arg) in enumerate(((20,0),(21,50),(21,75),(21,100),(22,0)), 1):
+            result = self.bench_reply('/spray',dict(op=op,arg=arg,token=key,seq=seq),op)
+            self.assertEqual(result.status_code, 202)
+        for op, arg in ((20,3600),(21,0),(21,60),(21,101),(22,1)):
+            self.assertEqual(self.post('/spray',dict(op=op,arg=arg,token=key,seq=10)).status_code, 400)
+
     def test_cloud_bench_does_not_deliver_delayed_commands_after_reboot(self):
         self.online()
         self.bench_report()

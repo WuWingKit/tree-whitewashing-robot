@@ -1,0 +1,17 @@
+{
+  "version": "0.7.40-slide-limits",
+  "date": "2026-12-12",
+  "base_commit": "a36b7ea2f7c70008f57fe161da3f1f79e2004d8a",
+  "correction": "Cloud bench parser accepts operations 20..22 (auto limits, work percentage, slide reset).",
+  "files": {
+    "esp32_app_v0740.bin": {
+      "size": 1287248,
+      "sha256": "e1ead98aad38af25b47a6a503c6c4538f51527ce8a9f11e5f26372d8b8287500"
+    },
+    "stm32_ota_pid.bin": {
+      "size": 80092,
+      "sha256": "8e9c2c02c5b95e562c834f82172403ef727ceb3012bb9416b2e0587a859b6dff"
+    }
+  },
+  "binary_distribution": "local-only: ESP32 image contains installation-specific OTA authentication"
+}

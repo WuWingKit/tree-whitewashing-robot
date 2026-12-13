@@ -41,7 +41,7 @@ static bool save(const spray_profile_t *profile) {
     ++saves;
     return true;
 }
-static const spray_outputs_t outputs={slide_start,slide_status,servo_send,servo_idle,shutdown,save};
+static const spray_outputs_t outputs={slide_start,slide_status,servo_send,servo_idle,shutdown,save,NULL,NULL};
 
 static uint16_t command(int16_t op,int16_t arg) {
     rc_frame_t frame={RC_SPRAY,++seq,op,arg};

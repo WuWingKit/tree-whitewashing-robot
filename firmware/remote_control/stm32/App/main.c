@@ -36,6 +36,7 @@ static const uint8_t motor_sides[]=MOTOR_LOGICAL_SIDES;
 
 #if ROBOT_HAS_UPPER_ACTUATORS
 #include "spray_store.h"
+#include "slide_axis.h"
 static uint8_t applied_test;
 static spray_bench_t spray;
 static uint32_t servo_at,slide_at;
@@ -97,7 +98,8 @@ static bool servo_jog(uint32_t now) {
 /* Keep the outputs low when idle. PG6/ENA remains at its existing idle level:
  * stopping pulse output does not release the motor or claim mechanical holding. */
 static void test_stop_outputs(void) {
-    TIM8->CCMR1=TIM_OCMODE_FORCED_INACTIVE;TIM8->CR1=TIM_CR1_OPM;
+    const uint32_t mask=__get_PRIMASK();__disable_irq();
+    slide_axis_halt(false);__set_PRIMASK(mask);
     applied_test=RC_TEST_IDLE;
 }
 
@@ -114,6 +116,7 @@ static void test_init(void) {
     HAL_NVIC_SetPriority(USART1_IRQn,2,0);HAL_NVIC_EnableIRQ(USART1_IRQn);
     g.Mode=GPIO_MODE_AF_PP;g.Pull=GPIO_PULLDOWN;g.Speed=GPIO_SPEED_FREQ_LOW;
     g.Pin=ROBOT_STEP_PULSE_PIN;g.Alternate=GPIO_AF3_TIM8;HAL_GPIO_Init(ROBOT_STEP_PULSE_PORT,&g);
+    slide_limit_init();
 }
 
 static void slide_rate(uint16_t hz) {
@@ -122,26 +125,12 @@ static void slide_rate(uint16_t hz) {
 }
 
 static bool spray_slide_start(bool direction_a, uint16_t count, uint16_t hz) {
-    HAL_GPIO_WritePin(ROBOT_STEP_DIRECTION_PORT,ROBOT_STEP_DIRECTION_PIN,
-                      direction_a?GPIO_PIN_SET:GPIO_PIN_RESET);
-    TIM8->CR1=TIM_CR1_ARPE|TIM_CR1_OPM;
-    TIM8->RCR=count-1u;
-    slide_rate(hz);
-    TIM8->CCMR1=TIM_OCMODE_PWM2|TIM_CCMR1_OC1PE;
-    TIM8->SR=0;
-    TIM8->EGR=TIM_EGR_UG;
-    /* The next update after this preload event marks burst completion. */
-    unsigned attempts=100;
-    while(!(TIM8->SR&TIM_SR_UIF) && --attempts) {}
-    if(!attempts) return false;
-    TIM8->SR=0;
-    TIM8->CR1|=TIM_CR1_CEN;
-    return true;
+    return slide_axis_begin(direction_a,count,hz);
 }
 
 static spray_slide_t spray_slide_status(void) {
-    if(TIM8->CR1&TIM_CR1_CEN) return SPRAY_SLIDE_RUNNING;
-    return TIM8->SR&TIM_SR_UIF?SPRAY_SLIDE_IDLE:SPRAY_SLIDE_FAILED;
+    if(slide_pulses.active) return SPRAY_SLIDE_RUNNING;
+    return slide_pulses.limited?SPRAY_SLIDE_LIMIT:SPRAY_SLIDE_IDLE;
 }
 
 static bool spray_servo_busy(void) {return servo_uart_active;}
@@ -152,7 +141,8 @@ static void spray_shutdown(void) {
 }
 
 static const spray_outputs_t spray_io={
-    spray_slide_start,spray_slide_status,servo_send,spray_servo_busy,spray_shutdown,spray_flash_save
+    spray_slide_start,spray_slide_status,servo_send,spray_servo_busy,spray_shutdown,spray_flash_save,
+    slide_limit_flags,slide_completed
 };
 
 static uint16_t spray_flags(uint32_t now) {
@@ -166,8 +156,9 @@ static uint16_t spray_flags(uint32_t now) {
 }
 
 static void test_outputs(uint32_t now) {
-    if((applied_test==RC_TEST_SLIDE_A || applied_test==RC_TEST_SLIDE_B) &&
-       !(TIM8->CR1&TIM_CR1_CEN)) control.test_mode=RC_TEST_IDLE;
+    if((applied_test==RC_TEST_SLIDE_A || applied_test==RC_TEST_SLIDE_B ||
+        applied_test==RC_TEST_SLIDE_HOLD_A || applied_test==RC_TEST_SLIDE_HOLD_B) &&
+       !slide_pulses.active) control.test_mode=RC_TEST_IDLE;
     if(control.test_mode==RC_TEST_SERVO) (void)servo_jog(now);
     if(control.test_mode==RC_TEST_SERVO_ONCE && servo_jog(now)) control.test_mode=RC_TEST_IDLE;
     if(applied_test!=RC_TEST_IDLE && applied_test!=control.test_mode)
@@ -181,15 +172,10 @@ static void test_outputs(uint32_t now) {
     if(!control.test_mode || applied_test!=RC_TEST_IDLE) return;
     const bool holding=control.test_mode==RC_TEST_SLIDE_HOLD_A || control.test_mode==RC_TEST_SLIDE_HOLD_B;
     if(holding || control.test_mode==RC_TEST_SLIDE_A || control.test_mode==RC_TEST_SLIDE_B) {
-        HAL_GPIO_WritePin(ROBOT_STEP_DIRECTION_PORT,ROBOT_STEP_DIRECTION_PIN,
-            control.test_mode==RC_TEST_SLIDE_A || control.test_mode==RC_TEST_SLIDE_HOLD_A?GPIO_PIN_SET:GPIO_PIN_RESET);
-        TIM8->CR1=TIM_CR1_ARPE;
-        TIM8->RCR=holding?0:control.test_value-1u;
         slide_hz=holding && control.test_value<200u?control.test_value:200u;
-        slide_at=now;slide_rate(slide_hz);
-        TIM8->CCMR1=TIM_OCMODE_PWM2|TIM_CCMR1_OC1PE;
-        TIM8->EGR=TIM_EGR_UG;
-        TIM8->CR1=TIM_CR1_ARPE|TIM_CR1_CEN|(holding?0:TIM_CR1_OPM);
+        slide_at=now;
+        if(!slide_axis_begin(control.test_mode==RC_TEST_SLIDE_A || control.test_mode==RC_TEST_SLIDE_HOLD_A,
+                             holding?0:control.test_value,slide_hz)) {control.test_mode=RC_TEST_IDLE;return;}
     }
     applied_test=control.test_mode;
 }
@@ -389,7 +375,12 @@ static bool uart_send_frame(const uint8_t *frame) {
     __HAL_UART_ENABLE_IT(&serial,UART_IT_TXE);
     return true;
 }
-void SysTick_Handler(void) {HAL_IncTick();}
+void SysTick_Handler(void) {
+    HAL_IncTick();
+#if ROBOT_HAS_UPPER_ACTUATORS
+    slide_limit_poll(HAL_GetTick());
+#endif
+}
 void HardFault_Handler(void) {fatal();}
 void MemManage_Handler(void) {fatal();}
 void BusFault_Handler(void) {fatal();}
@@ -537,7 +528,7 @@ void robot_control_poll(void) {
         if(now-last_spray_cfg>=170u) {
             frame.type=RC_STATUS_SPRAY_CONFIG;
             frame.seq=0;
-            frame.left=0;
+            frame.left=RC_SPRAY_CFG_LIMITS;
 #ifdef TREE_STM32_SLOT
             frame.left|=RC_SPRAY_CFG_AUTONOMOUS;
 #endif
@@ -556,6 +547,18 @@ void robot_control_poll(void) {
             frame.right=(int16_t)((uint32_t)spray.high>>16);
             rc_encode(raw,&frame);
             if(uart_send_frame(raw)) last_spray_cal=now;
+        }
+        static uint32_t last_limits,last_range;
+        if(now-last_limits>=110u) {
+            frame.type=RC_STATUS_SLIDE_LIMITS;frame.seq=0;
+            frame.left=(int16_t)slide_limit_flags();frame.right=RC_LIMIT_STATUS_TAG;
+            rc_encode(raw,&frame);if(uart_send_frame(raw)) last_limits=now;
+        }
+        if(now-last_range>=190u) {
+            const uint32_t end=(uint32_t)spray_work_end(&spray);
+            frame.type=RC_STATUS_SPRAY_RANGE;frame.seq=spray.work_percent?spray.work_percent:100;
+            frame.left=(int16_t)(uint16_t)end;frame.right=(int16_t)(end>>16);
+            rc_encode(raw,&frame);if(uart_send_frame(raw)) last_range=now;
         }
         if(now-last_spray_report>=100u) {
             frame.type=RC_STATUS_SPRAY;frame.seq=spray.last_command;

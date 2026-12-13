@@ -1,0 +1,154 @@
+{
+  "date": "2026-12-12",
+  "base_commit": "a36b7ea2f7c70008f57fe161da3f1f79e2004d8a",
+  "github_main_matches_build_base": true,
+  "github_contains_local_limit_changes": false,
+  "esp32": {
+    "version": "0.7.40-slide-limits",
+    "flashed": true,
+    "sha256": "e1ead98aad38af25b47a6a503c6c4538f51527ce8a9f11e5f26372d8b8287500",
+    "size": 1287248
+  },
+  "stm32": {
+    "flashed": true,
+    "slot": 2,
+    "generation": 8,
+    "sha256": "8e9c2c02c5b95e562c834f82172403ef727ceb3012bb9416b2e0587a859b6dff",
+    "size": 80092,
+    "wheel_mode": "pid"
+  },
+  "limits": {
+    "lower_pin": "PB7",
+    "upper_pin": "PB4",
+    "flags": 0,
+    "inputs_available": true,
+    "press_release_tested": true,
+    "manual_test": {
+      "result": "passed",
+      "reported_by": "user",
+      "reported_date": "2026-12-12",
+      "scope": "User confirmed the instructed manual limit/interlock test passed. Agent did not issue motion commands."
+    }
+  },
+  "stored_calibration_valid": true,
+  "needs_bottom_reference": true,
+  "work_percent": 100,
+  "actuation_commands_sent": false,
+  "automatic_calibration_started": false,
+  "server_deployed": false,
+  "github_pushed": false,
+  "network_changed": false,
+  "upload_transport": "direct HTTPS TLS 1.2 with certificate validation after initial handshake timeout",
+  "health_samples": [
+    {
+      "sample": 0,
+      "online": true,
+      "version": "0.7.40-slide-limits",
+      "boot_id": 2065367167,
+      "stm32_online": true,
+      "slot": 2,
+      "generation": 8,
+      "armed": false,
+      "upper_mask": 0,
+      "actuator_mode": 0,
+      "spray_state": 0,
+      "spray_config": 39,
+      "limits": {
+        "available": true,
+        "flags": 0
+      },
+      "work_percent": 100,
+      "ota_phase": "confirmed",
+      "ota_target": "stm32",
+      "error": null
+    },
+    {
+      "sample": 1,
+      "online": true,
+      "version": "0.7.40-slide-limits",
+      "boot_id": 2065367167,
+      "stm32_online": true,
+      "slot": 2,
+      "generation": 8,
+      "armed": false,
+      "upper_mask": 0,
+      "actuator_mode": 0,
+      "spray_state": 0,
+      "spray_config": 39,
+      "limits": {
+        "available": true,
+        "flags": 0
+      },
+      "work_percent": 100,
+      "ota_phase": "confirmed",
+      "ota_target": "stm32",
+      "error": null
+    },
+    {
+      "sample": 2,
+      "online": true,
+      "version": "0.7.40-slide-limits",
+      "boot_id": 2065367167,
+      "stm32_online": true,
+      "slot": 2,
+      "generation": 8,
+      "armed": false,
+      "upper_mask": 0,
+      "actuator_mode": 0,
+      "spray_state": 0,
+      "spray_config": 39,
+      "limits": {
+        "available": true,
+        "flags": 0
+      },
+      "work_percent": 100,
+      "ota_phase": "confirmed",
+      "ota_target": "stm32",
+      "error": null
+    },
+    {
+      "sample": 3,
+      "online": true,
+      "version": "0.7.40-slide-limits",
+      "boot_id": 2065367167,
+      "stm32_online": true,
+      "slot": 2,
+      "generation": 8,
+      "armed": false,
+      "upper_mask": 0,
+      "actuator_mode": 0,
+      "spray_state": 0,
+      "spray_config": 39,
+      "limits": {
+        "available": true,
+        "flags": 0
+      },
+      "work_percent": 100,
+      "ota_phase": "confirmed",
+      "ota_target": "stm32",
+      "error": null
+    },
+    {
+      "sample": 4,
+      "online": true,
+      "version": "0.7.40-slide-limits",
+      "boot_id": 2065367167,
+      "stm32_online": true,
+      "slot": 2,
+      "generation": 8,
+      "armed": false,
+      "upper_mask": 0,
+      "actuator_mode": 0,
+      "spray_state": 0,
+      "spray_config": 39,
+      "limits": {
+        "available": true,
+        "flags": 0
+      },
+      "work_percent": 100,
+      "ota_phase": "confirmed",
+      "ota_target": "stm32",
+      "error": null
+    }
+  ]
+}

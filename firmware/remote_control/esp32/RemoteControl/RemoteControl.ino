@@ -215,6 +215,14 @@ void setup() {
     server.sendHeader("Cache-Control","no-store");
     server.send_P(200,"text/html; charset=utf-8",BENCH_HTML);
   });
+  server.on("/spray-bench/limits.html",HTTP_GET,[](){
+    server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
+    server.send_P(200,"text/html; charset=utf-8",(const char *)LIMITS_HTML,sizeof LIMITS_HTML);
+  });
+  server.on("/spray-bench/limits.js",HTTP_GET,[](){
+    server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
+    server.send_P(200,"text/javascript; charset=utf-8",(const char *)LIMITS_JS,sizeof LIMITS_JS);
+  });
   auto wheelAsset=[](){
     server.sendHeader("Cache-Control","no-store");
     server.send_P(200,"text/javascript; charset=utf-8",WHEEL_STATUS_JS);

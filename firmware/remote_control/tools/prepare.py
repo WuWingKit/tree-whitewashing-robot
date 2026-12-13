@@ -11,6 +11,7 @@ import re
 import zipfile
 import hashlib
 import io
+import gzip
 from urllib.request import urlopen
 import xml.etree.ElementTree as ET
 
@@ -187,6 +188,12 @@ def prepare_sketch():
         if ')RCBENCH"' in content:
             raise ValueError(f"Unsupported C++ raw string delimiter in {name}")
         declarations.append(f'static const char {symbol}[] PROGMEM=R"RCBENCH({content})RCBENCH";')
+    for symbol, name in {"LIMITS_HTML": "limits.html", "LIMITS_JS": "limits.js"}.items():
+        content = (bench / name).read_bytes()
+        if name.endswith('.html'):
+            content = content.replace(b'<html lang="zh-CN">', b'<html lang="zh-CN" data-vehicle="true">', 1)
+        packed = gzip.compress(content, mtime=0)
+        declarations.append(f'static const uint8_t {symbol}[] PROGMEM={{'+','.join(str(v) for v in packed)+'};')
     (sketch / "bench_ui.h").write_text("\n".join(declarations) + "\n", encoding="utf-8")
     credentials=ROOT/"esp32/ota_access.json"
     if not credentials.exists():

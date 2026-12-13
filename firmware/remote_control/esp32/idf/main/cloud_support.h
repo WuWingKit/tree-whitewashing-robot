@@ -330,7 +330,7 @@ void commandTask(void *) {
             const uint32_t ttl=(uint32_t)field(bench,"ttl_ms",0,0,1800);
             next.bench.key=(uint32_t)field(bench,"key",0,0,INT32_MAX);
             if(lease>elapsed) next.bench.leaseUntil=now+lease-elapsed;
-            const int op=field(bench,"op",-1,0,RC_SPRAY_AUTO_WET);
+            const int op=field(bench,"op",-1,0,RC_SPRAY_RESET_SLIDE);
             if(ttl>elapsed && op>=0 && op!=RC_SPRAY_HOLD_SLIDE && op!=RC_SPRAY_HOLD_SERVO) {
                 next.bench.id=(uint32_t)field(bench,"id",0,0,INT32_MAX);
                 next.bench.op=op;

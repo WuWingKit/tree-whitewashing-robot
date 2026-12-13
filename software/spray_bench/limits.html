@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>滑台限位测试</title><link rel="stylesheet" href="bench.css"></head>
+<body><main>
+<header><h1>滑台限位测试</h1><p><a href="./">返回喷涂台架</a></p>
+<p class="muted">本页只控制滑台，不操作夹爪或水泵。先用手按压两个开关，确认状态与实际一致，再低速点动滑台。</p>
+<div class="row"><button id="enter" class="primary" disabled>启用限位测试</button>
+<button id="exit" disabled>退出测试</button><button id="stop" class="danger">立即停止</button></div></header>
+<div class="grid"><section><h2>下限位 · PB7</h2><p id="lowState" role="status">等待状态</p>
+<p class="muted">触发后禁止下降 A，允许上升 B 退出。</p></section>
+<section><h2>上限位 · PB4</h2><p id="highState" role="status">等待状态</p>
+<p class="muted">触发后禁止上升 B，允许下降 A 退出。</p></section></div>
+<section class="summary"><h2>手动移动</h2><div class="row">
+<label>测试频率 <select id="rate" disabled><option>200</option><option selected>400</option><option>800</option><option>1200</option><option>1800</option><option>2400</option><option>3600</option></select> Hz</label>
+<label>轻点脉冲数 <select id="steps"><option>1</option><option selected>8</option><option>40</option></select></label></div>
+<div class="row mark-row"><button id="down" disabled>↓ 下降 · A</button><button id="up" disabled>↑ 上升 · B</button></div>
+<p class="muted">轻点发出选定脉冲，长按续发，松开即停止续发。碰到开关由 STM32 停止脉冲，不依赖网页刷新。本页不以历史计步位置阻止移动，硬件限位仍始终有效。</p>
+<p id="readout" role="status">等待车端连接</p><p id="notice" aria-live="polite"></p></section>
+<section class="summary"><h2>接线与判断</h2>
+<p>每只开关 C 接 GND，NC 接信号脚，NO 留空。松开时低电平；按下或断线时高电平。软件无法区分“按下”和“断线”。</p>
+<p class="muted">测试顺序：按下下限位，检查下降不可用、上升可用；松开后恢复。再测试上限位的相反方向。两个开关验证通过后，再回台架页使用一键标定。</p>
+<p class="muted">启用测试只清除本次滑台参考位置，不写入原完整行程或夹爪数据。退出后重新进入台架会加载原保存参数。</p></section>
+</main><script src="limits.js" defer></script></body></html>

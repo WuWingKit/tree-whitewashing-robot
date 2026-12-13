@@ -6,21 +6,14 @@
 #define SPRAY_FLASH_A 0x08008000u
 #define SPRAY_FLASH_B 0x0800c000u
 #define SPRAY_FLASH_SIZE 0x4000u
-#define SPRAY_FLASH_FORMAT 0x31524353u
-
-typedef struct {
-    uint32_t format, generation, travel, angles, direction, crc, commit;
-} spray_record_t;
+#include "rc_spray_record.h"
 
 static const uint32_t spray_sector_address[]={SPRAY_FLASH_A,SPRAY_FLASH_B};
 static const uint32_t spray_sector_id[]={FLASH_SECTOR_2,FLASH_SECTOR_3};
 
 static bool spray_flash_valid(const spray_record_t *record) {
-    const uint32_t opened=record->angles&0xffffu,closed=record->angles>>16;
-    return record->commit==0u && record->format==SPRAY_FLASH_FORMAT &&
-           record->travel>=16 && record->travel<=RC_SPRAY_MAX_POSITION &&
-           opened>=600 && opened<=2400 && closed>=600 && closed<=2400 &&
-           opened!=closed && record->direction<=1u &&
+    spray_profile_t profile;
+    return spray_record_decode(record,&profile) &&
            record->crc==stm32_ota_crc32((const uint8_t *)record,sizeof(*record)-sizeof(record->crc)-sizeof(record->commit));
 }
 
@@ -44,10 +37,7 @@ static void spray_flash_load(spray_profile_t *profile) {
     unsigned sector=0;
     const spray_record_t *record=spray_flash_latest(&sector);
     if(!record) return;
-    profile->travel=(int32_t)record->travel;
-    profile->opened=(uint16_t)record->angles;
-    profile->closed=(uint16_t)(record->angles>>16);
-    profile->up_a=record->direction!=0;
+    (void)spray_record_decode(record,profile);
 }
 
 static uint32_t spray_flash_empty(unsigned bank) {
@@ -82,7 +72,7 @@ static bool spray_flash_save(const spray_profile_t *profile) {
         address=spray_sector_address[bank];
     }
     spray_record_t record={SPRAY_FLASH_FORMAT,generation,(uint32_t)profile->travel,
-                           ((uint32_t)profile->closed<<16)|profile->opened,profile->up_a?1u:0u,0,0};
+                           ((uint32_t)profile->closed<<16)|profile->opened,spray_record_settings(profile),0,0};
     record.crc=stm32_ota_crc32((const uint8_t *)&record,sizeof(record)-sizeof(record.crc)-sizeof(record.commit));
     const uint32_t words[]={record.format,record.generation,record.travel,record.angles,record.direction,record.crc,record.commit};
     /* Program commit flag last so incomplete writes are ignored on the next boot. */

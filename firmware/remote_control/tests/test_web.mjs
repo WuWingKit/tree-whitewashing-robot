@@ -23,6 +23,7 @@ const context=vm.createContext({
  window:{addEventListener:(type,fn)=>events[type]=fn},
  navigator:{sendBeacon:(path)=>{beacons.push(path);return true;}},
  AbortController,URLSearchParams,performance,setInterval:()=>1,
+ renderWheelPID(){}, // wheel widget has a separate script; these tests exercise remote-control buttons
  setTimeout:(fn,delay)=>{timers.set(++timerCount,{fn,delay});return timerCount;},
  clearTimeout:id=>timers.delete(id),console,
  fetch:async(path,options={})=>{

@@ -1,0 +1,50 @@
+{
+  "version": "0.7.39-slide-limits",
+  "date": "2026-12-10",
+  "base_commit": "a36b7ea2f7c70008f57fe161da3f1f79e2004d8a",
+  "branch": "codex/slide-limit-calibration-20261210",
+  "device_flashed": false,
+  "physical_motion_tested": false,
+  "cloud_deployed": false,
+  "github_pushed": false,
+  "directions": {
+    "up": "B",
+    "down": "A"
+  },
+  "limits": {
+    "lower": "PB7 NC-to-GND",
+    "upper": "PB4 NC-to-GND",
+    "debounce_ms": 20
+  },
+  "calibration_hz_nominal": 3600,
+  "work_percent": [
+    50,
+    75,
+    100
+  ],
+  "tests_passed": [
+    "native slide limit and pulse accounting",
+    "V1 flash record decode and V2 ratio encode",
+    "claw preservation",
+    "50-percent dry-cycle simulation",
+    "native spray regression",
+    "native core regression",
+    "manual limit page JS local and cloud modes",
+    "original remote-control page JS regression",
+    "20 cloud server unit tests",
+    "embedded gzip asset roundtrip",
+    "STM32 IAP PID slots A/B build",
+    "ESP32 integrated build and OTA size check",
+    "STM32 OTA header and CRC check"
+  ],
+  "files": {
+    "esp32_app_v0739.bin": {
+      "size": 1287248,
+      "sha256": "96c5600d96f0003c425a1a97f8bc34b58b846af25644196ac6d880f895da6842"
+    },
+    "stm32_ota_pid.bin": {
+      "size": 80092,
+      "sha256": "8e9c2c02c5b95e562c834f82172403ef727ceb3012bb9416b2e0587a859b6dff"
+    }
+  }
+}

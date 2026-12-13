@@ -12,7 +12,8 @@ ORIGIN = f"http://{LISTEN}:{PORT}"
 VEHICLE = "192.168.4.1"
 PAGE = Path(__file__).with_name("index.html")
 ASSETS = {"/bench.js": "text/javascript; charset=utf-8", "/bench.css": "text/css; charset=utf-8",
-          "/wheel_status.js": "text/javascript; charset=utf-8"}
+          "/wheel_status.js": "text/javascript; charset=utf-8",
+          "/limits.html": "text/html; charset=utf-8", "/limits.js": "text/javascript; charset=utf-8"}
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -36,6 +36,7 @@ BENCH_OPERATIONS = {
     6: {0}, 7: {0}, 8: {-20, -5, 5, 20}, 9: {0}, 10: {0},
     13: {200, 400, 800, 1200, 1800, 2400, 3600}, 16: {0}, 17: {0},
     18: range(200, 3601), 19: range(200, 3601),
+    20: {0}, 21: {50, 75, 100}, 22: {0},
 }
 ACTUATOR_PROTOCOL = 'zp10s-finite-v1'
 ASSETS = {'styles.css', 'preview.js', 'operator.js', 'live.js', 'robot-v16.png', 'robot-side.png'}
@@ -277,8 +278,11 @@ def create_app(settings=None):
     @app.get('/spray-bench/<asset>')
     def bench_asset(asset):
         browser()
-        if asset not in ('bench.js', 'bench.css', 'wheel_status.js'):
+        if asset not in ('bench.js', 'bench.css', 'wheel_status.js', 'limits.html', 'limits.js'):
             abort(404)
+        if asset == 'limits.html':
+            html = (bench_web / asset).read_text(encoding='utf-8')
+            return html.replace('<html lang="zh-CN">', '<html lang="zh-CN" data-cloud="true">', 1)
         return send_from_directory(bench_web, asset)
 
     @app.get('/api/v1/spray')

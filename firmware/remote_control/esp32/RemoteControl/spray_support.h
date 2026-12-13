@@ -10,12 +10,21 @@ static uint32_t sprayStopAt=0;
 static bool sprayStopPending=false;
 static int32_t sprayPosition=0,sprayHigh=0;
 static bool spraySeen=false,sprayEntering=false,sprayWaiting=false;
+static uint16_t sprayLimits=0;
+static uint32_t sprayLimitsAt=0;
+static bool sprayLimitsSeen=false;
+static uint8_t sprayWorkPercent=100;
+static int32_t sprayWorkEnd=0;
 
 static uint8_t sprayState() {return sprayFlags&RC_SPRAY_STATE_MASK;}
 static bool sprayLive() {return spraySeen && (uint32_t)(millis()-sprayMcuAt)<MCU_LEASE_MS;}
 static bool sprayResumable() {return (sprayFlags&RC_SPRAY_RESUME_SUPPORTED)!=0;}
 static bool sprayAutonomous() {return (sprayConfig&RC_SPRAY_CFG_AUTONOMOUS)!=0;}
 static bool sprayCalibration() {return sprayState()==1 || sprayState()==8;}
+static bool sprayHoming() {
+    return (sprayState()>=10 && sprayState()<=13) ||
+           (sprayWaiting && sprayPendingOp==RC_SPRAY_AUTO_LIMITS);
+}
 static bool sprayAutomatic() {
     return (sprayState()>=2 && sprayState()<=7) ||
            (sprayWaiting && (sprayPendingOp==RC_SPRAY_START_DRY || sprayPendingOp==RC_SPRAY_START_WET ||
@@ -27,7 +36,7 @@ static void sprayOperatorStop() {
     sendFrame(RC_STOP,SPRAY_STOP_OPERATOR);
 }
 static bool sprayMaintenanceBlocked() {
-    return sprayAutomatic() || sprayHeld ||
+    return sprayAutomatic() || sprayHoming() || sprayHeld ||
            (sprayCalibration() && (sprayFlags&RC_SPRAY_BUSY));
 }
 static uint32_t sprayLeaseLength() {
@@ -60,6 +69,10 @@ static void spraySnapshot(const rc_frame_t &frame) {
         sprayHigh=sprayCounter(frame);sprayJogHz=frame.seq;
     } else if(frame.type==RC_STATUS_SPRAY_CONFIG) {
         sprayConfig=(uint8_t)frame.left;
+    } else if(frame.type==RC_STATUS_SLIDE_LIMITS && frame.right==RC_LIMIT_STATUS_TAG) {
+        sprayLimits=(uint16_t)frame.left;sprayLimitsAt=millis();sprayLimitsSeen=true;
+    } else if(frame.type==RC_STATUS_SPRAY_RANGE && (frame.seq==50 || frame.seq==75 || frame.seq==100)) {
+        sprayWorkPercent=(uint8_t)frame.seq;sprayWorkEnd=sprayCounter(frame);
     }
 }
 
@@ -68,6 +81,8 @@ static String sprayJSON() {
       ",\"estop\":"+(mcuEstop?"true":"false")+",\"state\":"+String(sprayState())+
       ",\"flags\":"+String(sprayFlags)+",\"position\":"+String(sprayPosition)+
       ",\"high\":"+String(sprayHigh)+",\"jog_hz\":"+String(sprayJogHz)+",\"config\":"+String(sprayConfig)+
+      ",\"limits\":{\"available\":"+(sprayLimitsSeen && sprayLive() && millis()-sprayLimitsAt<700u?"true":"false")+
+      ",\"flags\":"+String(sprayLimits)+"},\"work_percent\":"+String(sprayWorkPercent)+",\"work_end\":"+String(sprayWorkEnd)+
       ",\"owner\":"+(sprayToken?"true":"false")+
       ",\"ack\":"+String(sprayAck)+",\"result\":"+String(sprayResult)+",\"reason\":"+String(sprayReason)+
       ",\"servo\":"+String(mcuServoTarget)+",\"wheel_left\":"+String(mcuLeft)+
@@ -81,6 +96,11 @@ struct SprayReceipt {
 };
 
 static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq) {
+    if(op<RC_SPRAY_ENTER || op>RC_SPRAY_RESET_SLIDE ||
+       (op==RC_SPRAY_AUTO_LIMITS && (arg || !(sprayConfig&RC_SPRAY_CFG_LIMITS) ||
+          !sprayLimitsSeen || millis()-sprayLimitsAt>=700u)) ||
+       (op==RC_SPRAY_WORK_PERCENT && arg!=50 && arg!=75 && arg!=100) ||
+       (op==RC_SPRAY_RESET_SLIDE && arg)) return {400,0,"限位功能未就绪或参数无效",false};
     if((op>=RC_SPRAY_HOLD_SLIDE && !sprayAutonomous()) ||
        (op==RC_SPRAY_JOG_RATE && !sprayResumable()))
         return {400,0,"参数无效或需要升级台架固件",false};
@@ -131,7 +151,7 @@ static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq) {
 static void sprayRequest() {
     if(server.header("X-Tree-Bench")!="1") {reply(403,"{\"error\":\"local bench header required\"}");return;}
     long op,arg,owner=0,seq=0;
-    if(!numberArg("op",RC_SPRAY_ENTER,RC_SPRAY_AUTO_WET,op) || !numberArg("arg",-3600,3600,arg)) {
+    if(!numberArg("op",RC_SPRAY_ENTER,RC_SPRAY_RESET_SLIDE,op) || !numberArg("arg",-3600,3600,arg)) {
         reply(400,"{\"error\":\"参数无效或需要升级台架固件\"}");return;
     }
     if(op!=RC_SPRAY_ENTER &&
@@ -159,7 +179,7 @@ static bool sprayRelay(uint32_t now) {
         return true;
     }
     if(!sprayToken) return sprayResumable() && sprayCalibration();
-    const bool active=sprayAutomatic();
+    const bool active=sprayAutomatic() || sprayHoming();
     if(otaLocked || mcuEstop || (active && (!mcuLive() || !sprayLive())) ||
        now-sprayWebAt>=sprayLeaseLength() ||
        (!sprayEntering && sprayLive() && (sprayState()==0 || sprayState()==9))) {

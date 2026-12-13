@@ -2,13 +2,15 @@
 const cloud=document.documentElement.dataset.cloud==="true";
 const el=id=>document.getElementById(id);
 const states=["台架未启用","手动标定","张开环臂","下降到最低点","合拢环臂",
-  "正在上升","顶部停泵，张开环臂","返回最低点","完成，环臂保持张开","流程已停止"];
+  "正在上升","顶部停泵，张开环臂","返回最低点","完成，环臂保持张开","流程已停止",
+  "自动标定：寻找下限位","自动标定：释放下限位","自动标定：测量至上限位","自动标定：返回下限位"];
 const reasons=["","手动停止","旧版控制心跳超时","急停触发","滑台脉冲输出异常",
-  "舵机指令超时或发送失败","主控串口异常","滑台计步超出标定范围","标定写入失败","单次周期超过执行时限"];
+  "舵机指令超时或发送失败","主控串口异常","滑台计步超出标定范围","标定写入失败","单次周期超过执行时限",
+  "运动中提前触发限位","查找限位超出时间或脉冲范围","上下限位同时断开，请检查接线"];
 const op={enter:1,heartbeat:2,exit:3,dir:4,jog:5,low:6,high:7,trim:8,
-  open:9,close:10,rate:13,holdSlide:14,holdServo:15,reset:16,save:17,dry:18,wet:19};
+  open:9,close:10,rate:13,holdSlide:14,holdServo:15,reset:22,save:17,dry:18,wet:19,autoLimits:20,percent:21};
 const flags={low:16,high:32,open:64,close:128,pump:256,busy:512,upA:1024,paused:4096};
-const cfg={autonomous:1,saved:2,needsLow:4,holding:8,ready:16};
+const cfg={autonomous:1,saved:2,needsLow:4,holding:8,ready:16,limits:32};
 const buttons=[...document.querySelectorAll("[data-trim]")];
 let token=0,sequence=0,generation=0,status={},online=false;
 let next=null,pending=null,held=null,afterEnter=null,stopping=false,stopAccepted=false;
@@ -16,6 +18,7 @@ const has=key=>Boolean(status.flags&flags[key]);
 const set=key=>Boolean(status.config&cfg[key]);
 const idle=()=>status.state===1 || status.state===8;
 const active=()=>status.state>=2 && status.state<=7;
+const homing=()=>status.state>=10 && status.state<=13;
 const startOp=value=>value===op.dry || value===op.wet;
 const tell=message=>{el("notice").textContent=message;};
 let transient=false;
@@ -52,18 +55,28 @@ function render() {
   el("enter").disabled=!claim;
   el("enter").textContent=idle()?"继续标定":"进入台架标定";
   el("exit").disabled=!(online && token && idle() && !pending && !held && !stopping);
-  el("direction").disabled=!calibration || has("low") || has("high");
+  el("direction").disabled=!calibration || has("low") || has("high") || set("limits");
   el("direction").value=has("upA")?"1":"0";
   el("jogRate").disabled=!calibration;
   el("jogRate").value=String(status.jog_hz || 800);
   el("coarse").disabled=Number(status.jog_hz)<400;
   if(el("coarse").disabled && Number(el("steps").value)>128) el("steps").value="128";
   const low=has("low");
-  const upBlocked=low && has("high") && status.position>=status.high;
-  const downBlocked=low && status.position<=0;
-  el("up").disabled=held?.button!=="up" && (!calibration || upBlocked);
-  el("down").disabled=held?.button!=="down" && (!calibration || downBlocked);
-  el("low").disabled=!calibration || low;
+  const limitReady=Boolean(status.limits?.available);
+  const lf=limitReady?status.limits.flags:0;
+  const upBlocked=Boolean((lf&32) || set("limits") && !limitReady || low && has("high") && status.position>=status.high);
+  const downBlocked=Boolean((lf&16) || set("limits") && !limitReady || low && status.position<=0);
+  el("limits").textContent=!limitReady?"限位状态未就绪":"下限位 PB7："+((lf&16)?"触发／线路断开":"释放")+
+    " · 上限位 PB4："+((lf&32)?"触发／线路断开":"释放")+((lf&3)===3?" · 请检查两个开关接线":"");
+  el("autoLimits").disabled=!calibration || !set("limits") || !limitReady || (lf&3)===3;
+  el("workPercent").disabled=!calibration || !set("limits");
+  el("workPercent").value=String(status.work_percent || 100);
+  el("workRange").textContent="完整行程 "+(status.high || 0)+" 脉冲 · 工作行程 "+(status.work_end || 0)+
+    " 脉冲（"+(status.work_percent || 100)+"%，从下限位向上）";
+  if(held?.button==="up" && upBlocked || held?.button==="down" && downBlocked) release();
+  el("up").disabled=upBlocked || held?.button!=="up" && !calibration;
+  el("down").disabled=downBlocked || held?.button!=="down" && !calibration;
+  el("low").disabled=!calibration || low || set("limits") && (!limitReady || !(lf&4));
   el("low").textContent=set("needsLow") && has("high")?"确认已对准最低点":"记录最低点";
   el("high").disabled=!calibration || !low || has("high") || status.position<16;
   el("open").disabled=!calibration || !status.servo;
@@ -198,6 +211,8 @@ el("exit").onclick=()=>queue(op.exit);
 el("stop").onclick=stop;
 el("direction").onchange=()=>queue(op.dir,Number(el("direction").value));
 el("jogRate").onchange=()=>queue(op.rate,Number(el("jogRate").value));
+el("autoLimits").onclick=()=>queue(op.autoLimits);
+el("workPercent").onchange=()=>queue(op.percent,Number(el("workPercent").value));
 for(const [id,dir] of [["up",1],["down",-1]]) {
   wirePress(el(id),op.jog,op.holdSlide,()=>{
     let count=Number(el("steps").value);
@@ -209,7 +224,7 @@ for(const [id,dir] of [["up",1],["down",-1]]) {
 buttons.forEach(button=>wirePress(button,op.trim,op.holdServo,()=>Number(button.dataset.trim),button));
 for(const name of ["low","high","open","close","save"]) el(name).onclick=()=>queue(op[name]);
 el("reset").onclick=()=>{
-  if(confirm("开始重新标定？已保存的参数在新标定完成后才会被替换。")) queue(op.reset);
+  if(confirm("重新标定滑台？夹爪开合参数保留，原完整行程在新标定完成后才会被替换。")) queue(op.reset);
 };
 el("start").onclick=()=>{
   const hz=el("hz");
