@@ -13,7 +13,7 @@
 #include "ota_ui.h"
 
 #define DUAL_CAMERA_VERSION "0.6.1-spi-diagnostics"
-#define STM32_HUB_VERSION "0.7.43-lan-camera-net"
+#define STM32_HUB_VERSION "0.7.44-align-calibration"
 #if defined(TREE_CAMERA_STM32_HUB)
 static const char *FW_VERSION=STM32_HUB_VERSION;
 #elif defined(TREE_CAMERA_SPI)

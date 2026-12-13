@@ -203,6 +203,7 @@ static void replyControlAck(int code, const char *actuatorError) {
 }
 #ifdef TREE_CAMERA_STM32_HUB
 #include "cloud_support.h"
+#include "tree_align_preview.h"
 #endif
 void setup() {
   Serial.begin(115200);
@@ -216,8 +217,8 @@ void setup() {
     server.send_P(200,"text/javascript; charset=utf-8",CAMERA_PREVIEW_JS);
   });
   server.on("/spray-bench/",HTTP_GET,[](){
-    server.sendHeader("Cache-Control","no-store");
-    server.send_P(200,"text/html; charset=utf-8",BENCH_HTML);
+    server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
+    server.send_P(200,"text/html; charset=utf-8",(const char *)BENCH_HTML,sizeof BENCH_HTML);
   });
   server.on("/spray-bench/limits.html",HTTP_GET,[](){
     server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
@@ -234,8 +235,8 @@ void setup() {
   server.on("/wheel_status.js",HTTP_GET,wheelAsset);
   server.on("/spray-bench/wheel_status.js",HTTP_GET,wheelAsset);
   server.on("/spray-bench/bench.js",HTTP_GET,[](){
-    server.sendHeader("Cache-Control","no-store");
-    server.send_P(200,"text/javascript; charset=utf-8",BENCH_JS);
+    server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
+    server.send_P(200,"text/javascript; charset=utf-8",(const char *)BENCH_JS,sizeof BENCH_JS);
   });
   server.on("/spray-bench/bench.css",HTTP_GET,[](){
     server.sendHeader("Cache-Control","no-store");
@@ -254,6 +255,14 @@ void setup() {
   server.on("/api/status",HTTP_GET,[](){reply(200,controlStatusJSON());});
   server.on("/api/spray",HTTP_GET,[](){reply(200,sprayJSON());});
   server.on("/api/spray",HTTP_POST,sprayRequest);
+#ifdef TREE_CAMERA_STM32_HUB
+  server.on("/tree-align/",HTTP_GET,[](){
+    server.sendHeader("Cache-Control","no-store");
+    server.sendHeader("Content-Encoding","gzip");
+    server.send_P(200,"text/html; charset=utf-8",(const char *)TREE_ALIGN_HTML,sizeof TREE_ALIGN_HTML);
+  });
+  server.on("/api/tree-align",HTTP_GET,alignPreviewRequest);
+#endif
   otaRoutes();
   sensorsStart();sensorRoutes();
   server.onNotFound([](){reply(404,"{\"error\":\"not found\"}");});
@@ -350,6 +359,9 @@ void loop() {
     }
   }
   static uint32_t maxHttpMs=0;
+#ifdef TREE_CAMERA_STM32_HUB
+  alignObserve(millis());
+#endif
   const uint32_t httpStart=millis();
   server.handleClient();
   const uint32_t httpElapsed=millis()-httpStart;

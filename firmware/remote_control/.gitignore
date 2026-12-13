@@ -4,6 +4,8 @@ stm32/*.uvoptx
 stm32/*.uvguix.*
 esp32/RemoteControl/src/rc_protocol.c
 esp32/RemoteControl/src/rc_protocol.h
+esp32/RemoteControl/src/rc_camera_access.h
+esp32/RemoteControl/src/rc_tree_align_preview.h
 esp32/RemoteControl/web_ui.h
 esp32/RemoteControl/bench_ui.h
 esp32/RemoteControl/ota_ui.h

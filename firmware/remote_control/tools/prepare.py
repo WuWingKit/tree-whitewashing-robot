@@ -168,7 +168,8 @@ def configure_profile_targets(tree):
 def prepare_sketch():
     sketch = ROOT/"esp32/RemoteControl"
     (sketch/"src").mkdir(exist_ok=True)
-    for name in ["rc_protocol.c", "rc_protocol.h", "rc_ota_image.c", "rc_ota_image.h", "rc_camera_access.h"]:
+    for name in ["rc_protocol.c", "rc_protocol.h", "rc_ota_image.c", "rc_ota_image.h",
+                 "rc_camera_access.h", "rc_tree_align_preview.h"]:
         shutil.copy2(ROOT/"common"/name, sketch/"src"/name)
     html = (sketch/"index.html").read_text(encoding="utf-8")
     camera_preview = (sketch/"camera-preview.js").read_text(encoding="utf-8")
@@ -181,19 +182,18 @@ def prepare_sketch():
     assert ')RCOTA"' not in html
     (sketch/"ota_ui.h").write_text('#pragma once\n#include <pgmspace.h>\nstatic const char OTA_UI[] PROGMEM=R"RCOTA(\n'+html+'\n)RCOTA";\n',encoding="utf-8")
     bench = ROOT.parents[1] / "software/spray_bench"
-    assets = {"BENCH_HTML": "index.html", "BENCH_JS": "bench.js", "BENCH_CSS": "bench.css",
-              "WHEEL_STATUS_JS": "wheel_status.js"}
+    assets = {"BENCH_CSS": "bench.css", "WHEEL_STATUS_JS": "wheel_status.js"}
     declarations = ["#pragma once", "#include <pgmspace.h>"]
     for symbol, name in assets.items():
         content = (bench / name).read_text(encoding="utf-8")
-        if symbol == "BENCH_HTML":
-            content = content.replace('<html lang="zh-CN">', '<html lang="zh-CN" data-vehicle="true">', 1)
         if ')RCBENCH"' in content:
             raise ValueError(f"Unsupported C++ raw string delimiter in {name}")
         declarations.append(f'static const char {symbol}[] PROGMEM=R"RCBENCH({content})RCBENCH";')
-    for symbol, name in {"LIMITS_HTML": "limits.html", "LIMITS_JS": "limits.js"}.items():
-        content = (bench / name).read_bytes()
-        if name.endswith('.html'):
+    for symbol, asset in {"BENCH_HTML": bench / "index.html", "BENCH_JS": bench / "bench.js",
+                          "LIMITS_HTML": bench / "limits.html", "LIMITS_JS": bench / "limits.js",
+                          "TREE_ALIGN_HTML": bench.parent / "tree_align/index.html"}.items():
+        content = asset.read_bytes()
+        if symbol in ("BENCH_HTML", "LIMITS_HTML"):
             content = content.replace(b'<html lang="zh-CN">', b'<html lang="zh-CN" data-vehicle="true">', 1)
         packed = gzip.compress(content, mtime=0)
         declarations.append(f'static const uint8_t {symbol}[] PROGMEM={{'+','.join(str(v) for v in packed)+'};')

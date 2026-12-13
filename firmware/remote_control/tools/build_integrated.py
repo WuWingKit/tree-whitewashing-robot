@@ -68,7 +68,7 @@ def main():
     shutil.copytree(ROOT / 'esp32/idf', args.work, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns('build', 'sdkconfig', 'sdkconfig.old'))
     sketch = ROOT / 'esp32/RemoteControl'
-    for name in ['RemoteControl.ino', 'ota_boot.cpp', 'ota_support.h', 'ota_config.h', 'ota_ui.h', 'web_ui.h', 'bench_ui.h', 'sensor_support.h', 'upper_support.h', 'spray_support.h', 'robot_pinmap.h']:
+    for name in ['RemoteControl.ino', 'ota_boot.cpp', 'ota_support.h', 'ota_config.h', 'ota_ui.h', 'web_ui.h', 'bench_ui.h', 'sensor_support.h', 'upper_support.h', 'spray_support.h', 'tree_align_preview.h', 'robot_pinmap.h']:
         shutil.copy2(sketch / name, args.work / 'main' / ('RemoteControl.cpp' if name.endswith('.ino') else name))
     shutil.copytree(sketch / 'src', args.work / 'main/src', dirs_exist_ok=True)
     for name in ['camera_link.c', 'camera_link.h', 'brown_detection.c', 'brown_detection.h', 'brown_profile.h', 'rc_visual_center.c', 'rc_visual_center.h', 'camera_image.c', 'camera_image.h']:
@@ -80,6 +80,8 @@ def main():
     page = (sensor / 'index.html').read_text(encoding='utf-8')
     page = page.replace('/api/status', '/api/sensors/status')
     page = page.replace('本页用于摄像头和 ToF 联调。', '遥控请在原主页操作。本页用于摄像头和 ToF 联调。')
+    if args.profile=='pcb_v2' and args.camera_topology=='stm32-hub':
+        page = page.replace('<h2>测距 · 毫米</h2>', '<h2>测距 · 毫米</h2><p><a href="/tree-align/">ToF 纠偏预判</a></p>')
     (args.work / 'main/index.html').write_text(page, encoding='utf-8')
     uvc_component = args.work / 'components_local' / 'usb_host_uvc'
     prepare_uvc(args.uvc, uvc_component)

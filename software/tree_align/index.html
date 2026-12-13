@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ToF 纠偏预判</title>
+<style>
+body{margin:2rem auto;padding:0 1rem;max-width:38rem;font:1rem system-ui;color:#19352a;background:#f5f8f5}
+form{display:grid;gap:.8rem;padding:1rem;background:white;border:1px solid #d8e4dc;border-radius:.6rem}
+label{display:flex;justify-content:space-between;align-items:center;gap:.5rem}
+input,select,button{font:inherit;padding:.4rem}
+button{color:white;background:#235841;border:0;border-radius:.35rem;cursor:pointer}
+output{white-space:pre-line}
+</style>
+</head>
+<body>
+<a href="/sensors">返回相机与测距</a>
+<h1>ToF 纠偏预判</h1>
+<p>车停稳、前辅助探头对准同一根右侧试验管后填写实测参数。本页只计算几何条件，不发送行驶指令。</p>
+<form id="preview">
+<label>前辅助 ToF <select name="tof_id" required><option value="">选择实车通道</option><option>0</option><option>1</option><option>2</option></select></label>
+<label>试验管外径（mm） <select name="diameter_mm" required><option value="">请选择</option><option>25</option><option>32</option></select></label>
+<label>测距偏置（mm） <input name="bias_mm" type="number" required min="-100" max="100" step="1"></label>
+<label>剩余前行距离（mm） <input name="remaining_mm" type="number" required min="0" max="150" step="1"></label>
+<label>制动预留（mm） <input name="reserve_mm" type="number" required min="1" max="110" step="1"></label>
+<label>实测最小转弯半径（mm） <input name="min_radius_mm" type="number" required min="1" max="5000" step="1"></label>
+<button>计算纠偏条件</button>
+</form>
+<p><output id="result" aria-live="polite">等待参数</output></p>
+<script>
+const form=document.getElementById('preview'),result=document.getElementById('result');
+const labels={insufficient_data:'前辅助 ToF 样本不足或已过期',vehicle_not_stationary:'等待车辆停稳和四轮反馈',in_band:'横向偏差在允许范围内',adjust_left:'几何上可向左纠偏',adjust_right:'几何上可向右纠偏',reenter:'剩余距离或转弯空间不足，请重新进站',invalid_parameters:'请核对标定参数'};
+form.addEventListener('submit',async e=>{
+ e.preventDefault();
+ const button=form.querySelector('button');
+ button.disabled=true;result.textContent='正在读取车端测距';
+ try{
+   const response=await fetch('/api/tree-align?'+new URLSearchParams(new FormData(form)),{cache:'no-store',signal:AbortSignal.timeout(1500)});
+   const data=await response.json();
+   let message=labels[data.decision]||'暂时无法判断';
+   if(Number.isFinite(data.error_mm)){
+     message+='\n中值 '+data.median_mm+' mm · 名义距离 '+data.nominal_front_mm+' mm · 偏差 '+data.error_mm+' mm';
+     if(data.turn_radius_mm!==null)message+='\n估算转弯半径 '+data.turn_radius_mm+' mm';
+   }
+   result.textContent=message;
+ }catch{result.textContent='未收到车端数据，请检查局域网连接。';}
+ finally{button.disabled=false;}
+});
+</script>
+</body>
+</html>
