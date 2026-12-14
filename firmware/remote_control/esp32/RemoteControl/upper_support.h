@@ -10,9 +10,18 @@ static bool testLive() {
 }
 static bool testBusy() {return testPending || mcuTestMode!=RC_TEST_IDLE;}
 static bool testMotionActive() {return testBusy();}
+static bool mixerLive() {
+  return mixerRev && upperLive() && (uint32_t)(millis()-lastUpperGPIO)<MCU_LEASE_MS;
+}
+static bool setMixer(int on,int rev) {
+  if(otaLocked || mcuEstop || !mixerLive() || rev!=mixerRev || (on!=0 && on!=1)) return false;
+  sendFrame(RC_MIXER_SET,on,rev);
+  return true;
+}
 static bool upperMaintenanceReady() {
 #if ROBOT_HAS_UPPER_ACTUATORS
-  return upperLive() && !mcuUpperMask && (int32_t)(lastUpperMCU-otaPreparedAt)>=0 &&
+  return (!mixerRev || (mixerLive() && (int32_t)(lastUpperGPIO-otaPreparedAt)>=0 &&
+    !((mcuUpperLatch|mcuUpperPins)&RC_UPPER_MIXER))) && upperLive() && !mcuUpperMask && (int32_t)(lastUpperMCU-otaPreparedAt)>=0 &&
     (!seenTest || (testLive() && mcuTestMode==RC_TEST_IDLE && (int32_t)(lastTestMCU-otaPreparedAt)>=0));
 #else
   return true;
@@ -29,9 +38,10 @@ static String upperJSON() {
   return String("{\"available\":")+(live?"true":"false")+
     ",\"active_high\":true,\"requested_mask\":"+String(upperMask)+
     ",\"reported_mask\":"+(live?String(mcuUpperMask):String("null"))+
-    ",\"mixer_requested\":"+((upperMask&RC_UPPER_MIXER)?"true":"false")+
+    ",\"mixer_requested\":"+(((mixerRev?mcuUpperLatch:upperMask)&RC_UPPER_MIXER)?"true":"false")+
     ",\"pump_requested\":"+((upperMask&RC_UPPER_PUMP)?"true":"false")+
-    ",\"mixer_output\":"+(live?String((mcuUpperMask&RC_UPPER_MIXER)?"true":"false"):String("null"))+
+    ",\"mixer_independent\":"+(mixerRev?"true":"false")+",\"mixer_rev\":"+String(mixerRev)+
+    ",\"mixer_output\":"+((mixerRev?gpio:live)?String(((mixerRev?mcuUpperLatch:mcuUpperMask)&RC_UPPER_MIXER)?"true":"false"):String("null"))+
     ",\"pump_output\":"+(live?String((mcuUpperMask&RC_UPPER_PUMP)?"true":"false"):String("null"))+
     ",\"report_seq\":"+String(mcuUpperSeq)+
     ",\"report_age_ms\":"+(seenUpper?String(millis()-lastUpperMCU):String("null"))+
@@ -49,7 +59,7 @@ static bool readUpperRequest(uint8_t &mask) {
   if(!numberArg("mixer",0,1,mixer) || !numberArg("pump",0,1,pump)) {
     reply(400,"{\"error\":\"mixer and pump must both be 0 or 1\"}");return false;
   }
-  mask=(uint8_t)((mixer?RC_UPPER_MIXER:0u)|(pump?RC_UPPER_PUMP:0u));
+  mask=(uint8_t)((mixer && !mixerRev?RC_UPPER_MIXER:0u)|(pump?RC_UPPER_PUMP:0u));
   return true;
 }
 static String testJSON() {

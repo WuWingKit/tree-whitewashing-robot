@@ -88,9 +88,8 @@ class RobotServerTest(unittest.TestCase):
         self.assertEqual(self.read('/frame/1').headers['X-Robot-Frame-Id'],first['X-Robot-Frame-Id'])
         self.report(armed=False,boot_id=9)
         self.assertEqual(self.read('/frame/1').status_code,204)
-        self.assertEqual(self.post('/operator/arm',{}).status_code,409)
-        self.put_frame(1)
         self.arm()
+        self.put_frame(1)
         self.assertEqual(check(),409)
 
     def drive(self, grant, seq, left=0, right=0, **kwargs):
@@ -173,6 +172,14 @@ class RobotServerTest(unittest.TestCase):
         self.bench_report()
         self.assertNotIn('spray',self.device_poll())
         self.assertEqual(self.post('/spray',dict(op=5,arg=40,token=old,seq=2)).status_code, 409)
+
+    def test_full_cycle_rate(self):
+        self.online()
+        self.bench_report()
+        key = self.bench_reply('/spray', dict(op=1,arg=0),1).json['token']
+        for op in (18,19):
+            self.assertEqual(self.post('/spray',dict(op=op,arg=7201,token=key,seq=op)).status_code,400)
+            self.assertEqual(self.bench_reply('/spray',dict(op=op,arg=7200,token=key,seq=op),op).status_code,202)
 
     def test_slide_limit_page_and_calibration_commands(self):
         with self.browser.get('/spray-bench/limits.html', base_url=self.origin) as response:
@@ -260,7 +267,7 @@ class RobotServerTest(unittest.TestCase):
         self.report(enabled=False)
         self.assertEqual(self.read('/state').json['control_blocker'], 'local_authorization')
         self.report()
-        self.assertEqual(self.read('/state').json['control_blocker'], 'camera_stale')
+        self.assertIsNone(self.read('/state').json['control_blocker'])
         self.put_frame(1)
         self.assertIsNone(self.read('/state').json['control_blocker'])
         self.report(estop=True)
@@ -378,16 +385,60 @@ class RobotServerTest(unittest.TestCase):
         self.report(estop=True)
         self.assertEqual(self.device_poll()['grant'], 0)
         self.report()
-        self.arm()
+        grant = self.arm()
         self.assertEqual(self.post('/camera', dict(port=2)).status_code, 204)
-        self.assertEqual(self.device_poll(), dict(camera=2, grant=0))
+        self.assertEqual(self.device_poll()['grant'], grant)
         self.assertEqual(self.read('/frame/1').status_code, 204)
         self.assertEqual(self.read('/frame/2').status_code, 204)
         self.put_frame(2)
-        self.arm()
+        for seq in range(1, 19):
+            self.now += .1
+            self.assertEqual(self.drive(grant, seq, 50, 50).status_code, 204)
+            self.assertEqual(self.device_poll()['grant'], grant)
+        self.assertEqual(self.read('/frame/2').status_code, 204)
+        self.now += .3
+        self.assertEqual(self.device_poll()['grant'], 0)
+        self.assertEqual(self.read('/state').json['last_lock']['reason'],'input_timeout')
+
+    def test_no_camera_grant_and_delayed_stop(self):
+        self.report()
+        self.device_poll()
+        grant = self.arm()
+        self.assertEqual(self.device_poll()['camera'],0)
+        self.post('/operator/stop',dict(grant=grant,reason='window_blur'))
+        self.assertEqual(self.read('/state').json['last_lock']['reason'],'window_blur')
+        newer = self.arm()
+        self.post('/operator/stop',dict(grant=grant))
+        self.assertEqual(self.device_poll()['grant'],newer)
         self.now += 1.51
         self.assertEqual(self.read('/frame/2').status_code, 204)
         self.assertEqual(self.device_poll()['grant'], 0)
+
+    def test_mixer_revision_and_reboot(self):
+        send=lambda rev,on:self.post('/operator/mixer',dict(on=on,rev=rev)).status_code
+        report=lambda boot,rev,on:self.report(boot_id=boot, upper=dict(
+            mixer_independent=True,mixer_rev=rev,mixer_output=on))
+        self.online()
+        self.assertEqual(send(1,False),409)
+        report(42,1,True)
+        self.assertEqual(send(1,False),202)
+        self.assertEqual(self.device_poll()['mix_on'],0)
+        report(42,2,False)
+        self.assertNotIn('mix_on', self.device_poll())
+        self.assertEqual(send(1,True),409)
+        g=self.arm()
+        self.assertEqual(send(2,True),202)
+        self.assertEqual(self.device_poll()['mix_on'],1)
+        report(42,3,True)
+        self.post('/operator/stop',dict(grant=g))
+        self.assertNotIn('mix_on',self.device_poll())
+        self.assertTrue(self.read('/state').json['telemetry']['upper']['mixer_output'])
+        self.assertEqual(send(3,False),202)
+        report(43,3,True)
+        self.assertNotIn('mix_on',self.device_poll())
+        self.assertEqual(send(3,False),202)
+        self.now+=1.51
+        self.assertNotIn('mix_on',self.device_poll())
 
     def test_one_shot_jog_expires_even_if_lease_is_renewed(self):
         self.online()

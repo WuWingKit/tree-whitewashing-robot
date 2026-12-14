@@ -6,9 +6,13 @@ import subprocess
 from prepare import ROOT
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument("--cc", default="msvc");p.add_argument("--suite",choices=["core","ota","camera","spray","slide","wheel","brown","visual-center","camera-image","camera-access","tree-align"],default="core");a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument("--cc", default="msvc");p.add_argument("--suite",choices=["core","ota","camera","spray","slide","wheel","brown","visual-center","camera-image","camera-access","tree-align","single-tree","mixer"],default="core");a=p.parse_args()
     out=ROOT/"stm32/build/tests";out.mkdir(parents=True,exist_ok=True)
-    if a.suite == "tree-align":
+    if a.suite == "mixer":
+        src=[ROOT/"tests/test_mixer.c",ROOT/"common/rc_control.c"]
+    elif a.suite == "single-tree":
+        src=[ROOT/"tests/test_single_tree.c",ROOT/"common/rc_spray_bench.c",ROOT/"common/rc_control.c"]
+    elif a.suite == "tree-align":
         src=[ROOT/"tests/test_tree_align_preview.c"]
     elif a.suite == "camera-access":
         src=[ROOT/"tests/test_camera_access.c"]

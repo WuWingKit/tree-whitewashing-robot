@@ -19,6 +19,9 @@ static bool sprayLimitsSeen=false;
 static uint8_t sprayWorkPercent=100;
 static int32_t sprayWorkEnd=0;
 
+static uint32_t treeAt=0,treeStartAt=0;
+static uint16_t treeFlags=0,treeDistance=0,treeRoll=0;
+static bool treeOwner=false,treeSeen=false;
 static uint8_t sprayState() {return sprayFlags&RC_SPRAY_STATE_MASK;}
 static bool sprayLive() {return spraySeen && (uint32_t)(millis()-sprayMcuAt)<MCU_LEASE_MS;}
 static bool sprayResumable() {return (sprayFlags&RC_SPRAY_RESUME_SUPPORTED)!=0;}
@@ -39,15 +42,16 @@ static void sprayOperatorStop() {
     sendFrame(RC_STOP,SPRAY_STOP_OPERATOR);
 }
 static bool sprayMaintenanceBlocked() {
-    return sprayAutomatic() || sprayHoming() || sprayHeld ||
+    return treeOwner || sprayAutomatic() || sprayHoming() || sprayHeld ||
            (sprayCalibration() && (sprayFlags&RC_SPRAY_BUSY));
 }
 static uint32_t sprayLeaseLength() {
+    if(treeOwner)return 1800u;
     return sprayResumable() && !sprayAutomatic()?SPRAY_CAL_LEASE_MS:SPRAY_ACTIVE_LEASE_MS;
 }
 static bool sprayOwnsControl() {return sprayToken || (spraySeen && sprayState()!=0);}
 static void sprayCancelLease() {
-    sprayToken=0;sprayEntering=false;sprayWaiting=false;sprayHeld=false;
+    treeOwner=false;sprayToken=0;sprayEntering=false;sprayWaiting=false;sprayHeld=false;
 }
 static void sprayFailEntry() {
     sprayEnterFailedSeq=sprayEnterSeq;
@@ -58,7 +62,10 @@ static int32_t sprayCounter(const rc_frame_t &frame) {
     return (int32_t)bits;
 }
 static void spraySnapshot(const rc_frame_t &frame) {
-    if(frame.type==RC_STATUS_SPRAY && (frame.left&RC_SPRAY_STATUS_TAG)) {
+    if(frame.type==RC_STATUS_TREE) {
+        treeAt=millis();treeSeen=true;treeFlags=(uint16_t)frame.left;
+        treeDistance=(uint16_t)frame.right;treeRoll=frame.seq;
+    } else if(frame.type==RC_STATUS_SPRAY && (frame.left&RC_SPRAY_STATUS_TAG)) {
         spraySeen=true;sprayMcuAt=millis();
         sprayFlags=(uint16_t)frame.left;sprayAck=frame.seq;
         sprayResult=(uint8_t)frame.right;sprayReason=(uint8_t)((uint16_t)frame.right>>8);
@@ -94,6 +101,8 @@ static String sprayJSON() {
       ",\"high\":"+String(sprayHigh)+",\"jog_hz\":"+String(sprayJogHz)+",\"config\":"+String(sprayConfig)+
       ",\"limits\":{\"available\":"+(sprayLimitsSeen && sprayLive() && millis()-sprayLimitsAt<700u?"true":"false")+
       ",\"flags\":"+String(sprayLimits)+"},\"work_percent\":"+String(sprayWorkPercent)+",\"work_end\":"+String(sprayWorkEnd)+
+      ",\"tree\":["+String(treeSeen && millis()-treeAt<600u?1:0)+","+String(treeFlags&255)+","+
+      String(treeFlags>>8)+","+String(treeDistance)+","+String(treeRoll)+"]"+
       ",\"owner\":"+(sprayToken?"true":"false")+
       ",\"enter_failed_seq\":"+String(sprayEnterFailedSeq)+
       ",\"ack\":"+String(sprayAck)+",\"result\":"+String(sprayResult)+",\"reason\":"+String(sprayReason)+
@@ -108,7 +117,7 @@ struct SprayReceipt {
 };
 
 static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq) {
-    if(op<RC_SPRAY_ENTER || op>RC_SPRAY_RESET_SLIDE ||
+    if(op<RC_SPRAY_ENTER || op>RC_TREE_WET ||
        (op==RC_SPRAY_AUTO_LIMITS && (arg || !(sprayConfig&RC_SPRAY_CFG_LIMITS) ||
           !sprayLimitsSeen || millis()-sprayLimitsAt>=700u)) ||
        (op==RC_SPRAY_WORK_PERCENT && arg!=50 && arg!=75 && arg!=100) ||
@@ -150,6 +159,20 @@ static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq) {
         else if(sprayHeld) sprayHoldAt=now;
         return {200,0,nullptr,false};
     }
+    if(treeOwner)return {409,0,"任务中，请使用停止",false};
+    if(op==RC_TREE_DRY || op==RC_TREE_WET){
+#ifdef TREE_CAMERA_STM32_HUB
+        if(!treeSeen || now-treeAt>=600u || arg<0 || arg>8144 || (arg&2047)<80 || (arg&2047)>2000 || sprayState()!=1 ||
+           !wheelModeSeen || wheelMode!=RC_WHEEL_CLOSED_LOOP || wheelFault || now-wheelModeAt>=600u ||
+           lanPreviewCamera()!=1 || !sprayLimitsSeen || now-sprayLimitsAt>=600u ||
+           (sprayLimits&63)!=21 || !(sprayConfig&RC_SPRAY_CFG_STORED) || sprayHeld ||
+           (sprayFlags&(RC_SPRAY_BUSY|RC_SPRAY_PAUSED)) || mcuArmed || mcuLeft || mcuRight || mcuUpperMask)
+            return {409,0,"检查下限、标定、PID与作业相机",false};
+        treeOwner=true;treeStartAt=sprayWebAt=now;
+#else
+        return {409,0,"需要相机版",false};
+#endif
+    }
     if(sprayResumable() && op!=RC_SPRAY_EXIT && (sprayFlags&RC_SPRAY_PAUSED))
         return {409,0,"车端通信正在恢复，请稍后重试",false};
     if(op==RC_SPRAY_HOLD_SLIDE || op==RC_SPRAY_HOLD_SERVO) {
@@ -165,7 +188,7 @@ static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq) {
 static void sprayRequest() {
     if(server.header("X-Tree-Bench")!="1") {reply(403,"{\"error\":\"local bench header required\"}");return;}
     long op,arg,owner=0,seq=0;
-    if(!numberArg("op",RC_SPRAY_ENTER,RC_SPRAY_RESET_SLIDE,op) || !numberArg("arg",-3600,3600,arg)) {
+    if(!numberArg("op",RC_SPRAY_ENTER,RC_TREE_WET,op) || !numberArg("arg",-3600,op>=RC_TREE_DRY?8144:7200,arg)) {
         reply(400,"{\"error\":\"参数无效或需要升级台架固件\"}");return;
     }
     if(op!=RC_SPRAY_ENTER &&
@@ -188,6 +211,23 @@ static bool sprayRelay(uint32_t now) {
             sprayStopPending=false;
         else {sendFrame(RC_STOP,SPRAY_STOP_OPERATOR);return true;}
     }
+#ifdef TREE_CAMERA_STM32_HUB
+    if(treeOwner) {
+        if(!sprayWaiting && (sprayResult!=RC_SPRAY_OK || sprayState()==9 || !sprayState())){
+            sprayCancelLease();return true;
+        }
+        if(!mcuLive() || !sprayLive() || now-treeAt>=600u || mcuEstop || otaLocked ||
+           now-sprayWebAt>=1800u || (sprayWaiting && now-treeStartAt>900u)) {
+            sprayOperatorStop();sprayCancelLease();return true;
+        }
+        brown_vision_stats_t v{};brown_vision_stats(&v);
+        const bool camera=renewLanPreview(lanPreviewKey(),1);
+        const bool ok=camera && v.camera==2 && v.center.exact && !v.ambiguous &&
+                      rc_visual_center_fresh(&v.center,millis());
+        sendFrame(RC_TREE_FRAME,ok?v.center.error_permille:999,(int16_t)v.center.sequence);
+        return true;
+    }
+#endif
     if(sprayAutonomous() && sprayAutomatic()) {
         if(sprayCalibration() && sprayWaiting && now-sprayWebAt>=3000u) sprayCancelLease();
         return true;

@@ -30,6 +30,8 @@ struct Command {
     BenchMessage bench;
     uint32_t grant, deadline, jogId, stationEpoch, wireEpoch;
     int left, right, upper, mode, value, camera, holdMode, holdValue;
+    uint32_t mixUntil;
+    int mixRev,mixOn;
     bool stale;
 };
 nvs_handle_t settings=0;
@@ -389,6 +391,12 @@ bool acceptReply(cJSON *root,uint32_t epoch,uint32_t now,uint32_t elapsed) {
     Command next{};
     next.stationEpoch=epoch;
     next.wireEpoch=wireEpoch.load();
+    const uint32_t mixTTL=field(root,"mix_ms",0,1,1500);
+    if(mixTTL>elapsed && elapsed<600 && (uint32_t)field(root,"mix_boot",0,1,INT32_MAX)==bootId) {
+        next.mixRev=field(root,"mix_rev",0,1,32767);
+        next.mixOn=field(root,"mix_on",-1,0,1);
+        next.mixUntil=now+mixTTL-elapsed;
+    }
     next.camera=field(root,"camera",0,0,2);
     const uint32_t grant=(uint32_t)field(root,"grant",0,0,INT32_MAX);
     const bool granted=grant && (uint32_t)field(root,"boot_id",0,1,INT32_MAX)==bootId;
@@ -410,7 +418,7 @@ bool acceptReply(cJSON *root,uint32_t epoch,uint32_t now,uint32_t elapsed) {
         if(ttl>elapsed && op>=0 && op!=RC_SPRAY_HOLD_SLIDE && op!=RC_SPRAY_HOLD_SERVO) {
             next.bench.id=(uint32_t)field(bench,"id",0,0,INT32_MAX);
             next.bench.op=op;
-            next.bench.arg=field(bench,"arg",0,-3600,3600);
+            next.bench.arg=field(bench,"arg",0,-3600,7200);
             next.bench.commandUntil=now+ttl-elapsed;
         }
     }
@@ -624,6 +632,10 @@ static void cloudTick(uint32_t now) {
     localBusy.store(localPreview || token || (sprayToken && !benchOwned()));
     if(localBusy.load()) activeCamera.store(0);
     if (gotCommand) {
+        if(next.mixRev && before(now,next.mixUntil) && authorized && !scanPending &&
+           !localBusy.load() && !sprayOwnsControl() && !sprayStopPending &&
+           setMixer(next.mixOn,next.mixRev)) reportUrgent.store(true);
+        if(mixerRev) next.upper&=RC_UPPER_PUMP;
         cameraAt=now;
         if (!localBusy.load() && !otaLocked && activeCamera.load()!=next.camera) {
             activeCamera.store(next.camera);

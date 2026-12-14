@@ -170,7 +170,7 @@ static bool calibrate(spray_bench_t *bench, const spray_outputs_t *io,
         bench->up_a=arg!=0;
         return true;
     case RC_SPRAY_JOG_RATE:
-        if(arg<RC_SPRAY_MIN_HZ || arg>RC_SPRAY_MAX_HZ) return false;
+        if(arg<RC_SPRAY_MIN_HZ || arg>RC_SPRAY_JOG_MAX_HZ) return false;
         bench->jog_hz=(uint16_t)arg;
         return true;
     case RC_SPRAY_JOG:

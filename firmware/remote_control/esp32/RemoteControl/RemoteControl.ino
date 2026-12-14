@@ -49,6 +49,7 @@ static uint8_t upperMask=0,mcuUpperMask=0;
 static uint8_t mcuUpperLatch=0,mcuUpperPins=0;
 static uint32_t lastUpperGPIO=0;
 static bool seenUpperGPIO=false;
+static uint16_t mixerRev=0;
 static uint32_t lastUpperMCU=0;
 static uint16_t mcuUpperSeq=0;
 static bool seenUpper=false;
@@ -243,8 +244,9 @@ void setup() {
     server.send_P(200,"text/javascript; charset=utf-8",(const char *)LIMITS_JS,sizeof LIMITS_JS);
   });
   auto wheelAsset=[](){
+    server.sendHeader("Content-Encoding","gzip");
     server.sendHeader("Cache-Control","no-store");
-    server.send_P(200,"text/javascript; charset=utf-8",WHEEL_STATUS_JS);
+    server.send_P(200,"text/javascript; charset=utf-8",(const char *)WHEEL_STATUS_JS,sizeof WHEEL_STATUS_JS);
   };
   server.on("/wheel_status.js",HTTP_GET,wheelAsset);
   server.on("/spray-bench/wheel_status.js",HTTP_GET,wheelAsset);
@@ -253,11 +255,19 @@ void setup() {
     server.send_P(200,"text/javascript; charset=utf-8",(const char *)BENCH_JS,sizeof BENCH_JS);
   });
   server.on("/spray-bench/bench.css",HTTP_GET,[](){
+    server.sendHeader("Content-Encoding","gzip");
     server.sendHeader("Cache-Control","no-store");
-    server.send_P(200,"text/css; charset=utf-8",BENCH_CSS);
+    server.send_P(200,"text/css; charset=utf-8",(const char *)BENCH_CSS,sizeof BENCH_CSS);
   });
   server.on("/api/arm",HTTP_POST,handleArm);
   server.on("/api/drive",HTTP_POST,handleDrive);
+  server.on("/api/mixer",HTTP_POST,[](){
+    long on,rev;
+    if(server.header("X-Tree-Bench")!="1") {reply(403,"{}");return;}
+    if(!numberArg("on",0,1,on) || !numberArg("rev",1,32767,rev)) {reply(400,"{}");return;}
+    if((on && (cloudControlActive() || sprayOwnsControl())) || !setMixer(on,rev)) {reply(409,"{}");return;}
+    reply(202,"{}");
+  });
   server.on("/api/upper",HTTP_POST,handleUpper);
   server.on("/api/actuator/test",HTTP_POST,handleActuatorTest);
   /* Any AP client may stop; stopping never requires an ownership token. */
@@ -275,6 +285,10 @@ void setup() {
   server.on("/api/spray",HTTP_GET,[](){reply(200,sprayJSON());});
   server.on("/api/spray",HTTP_POST,sprayRequest);
 #ifdef TREE_CAMERA_STM32_HUB
+  server.on("/single/",HTTP_GET,[](){
+    server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
+    server.send_P(200,"text/html; charset=utf-8",(const char *)SINGLE_TREE_HTML,sizeof SINGLE_TREE_HTML);
+  });
   server.on("/tree-align/",HTTP_GET,[](){
     server.sendHeader("Cache-Control","no-store");
     server.sendHeader("Content-Encoding","gzip");
@@ -339,7 +353,8 @@ static void receiveSTM() {
     if(f.type==RC_STATUS_UPPER && f.right==RC_UPPER_STATUS_TAG && f.left>=0 && f.left<=3) {
       seenUpper=true;lastUpperMCU=millis();mcuUpperMask=(uint8_t)f.left;mcuUpperSeq=f.seq;
     }
-    if(f.type==RC_STATUS_UPPER_GPIO && f.left>=0 && f.left<=3 && f.right>=0 && f.right<=3) {
+    if(f.type==RC_STATUS_UPPER_GPIO && !(f.left&~(RC_MIXER_CAP|3)) && f.right>=0 && f.right<=3) {
+      mixerRev=(f.left&RC_MIXER_CAP)?f.seq:0;
       seenUpperGPIO=true;lastUpperGPIO=millis();mcuUpperLatch=(uint8_t)f.left;mcuUpperPins=(uint8_t)f.right;
     }
     if(f.type==RC_STATUS_DISARMED || f.type==RC_STATUS_ARMED || f.type==RC_STATUS_ESTOP) {
@@ -352,7 +367,12 @@ static void receiveSTM() {
   }
 }
 void loop() {
-  receiveSTM();otaService();
+  receiveSTM();
+  static uint32_t mixerStopAt=0;
+  if(otaLocked && mixerRev && (mcuUpperLatch&RC_UPPER_MIXER) && (uint32_t)(millis()-mixerStopAt)>80) {
+    mixerStopAt=millis();sendFrame(RC_MIXER_SET,0,mixerRev);
+  }
+  otaService();
   sensorPreviewTick();
   uint32_t now=millis();
 #ifdef TREE_CAMERA_STM32_HUB

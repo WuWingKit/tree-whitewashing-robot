@@ -38,7 +38,7 @@ BENCH_OPERATIONS = {
     1: {0}, 2: {0}, 3: {0}, 4: {0, 1}, 5: range(-256, 257),
     6: {0}, 7: {0}, 8: {-20, -5, 5, 20}, 9: {0}, 10: {0},
     13: {200, 400, 800, 1200, 1800, 2400, 3600}, 16: {0}, 17: {0},
-    18: range(200, 3601), 19: range(200, 3601),
+    18: range(200, 7201), 19: range(200, 7201),
     20: {0}, 21: {50, 75, 100}, 22: {0},
 }
 ACTUATOR_PROTOCOL = 'zp10s-finite-v1'
@@ -89,7 +89,7 @@ def create_app(settings=None):
     guard = Lock()
     operator_links = {}
     device_link = None
-    last_lock = None
+    last_lock = mixer_job = None
     frames, attempts, sessions = {}, {}, {}
     frame_ids = count(1)
     events = deque(maxlen=60)
@@ -157,9 +157,13 @@ def create_app(settings=None):
         nonlocal lease, last_lock
         if not lease:
             return
-        last_lock = dict(reason=reason, seq=lease['seq'],
+        last_lock = dict(reason=reason, seq=lease['seq'], boot_id=lease['boot_id'],
+                         transport='wss' if device_link else 'https',
+                         frame_age_ms=int(1000*(now-frames[camera][0])) if camera in frames else None,
+                         telemetry_age_ms=int(1000*(now-telemetry_at)),
                          input_gap_ms=int(1000 * (now - lease['received'])),
                          device_gap_ms=int(1000 * (now - last_poll)) if last_poll != float('-inf') else None)
+        app.logger.warning('control_lock %s', json.dumps(last_lock, separators=(',', ':')))
         record(f"操控已锁定 · {reason} · 序号 {lease['seq']}", 'warn')
         lease = None
 
@@ -214,8 +218,6 @@ def create_app(settings=None):
             return 'spray_active'
         if telemetry.get('local_enable') is not True:
             return 'local_authorization'
-        if camera not in frames or now - frames[camera][0] > VIDEO_FRESH:
-            return 'camera_stale'
         return None
 
     def control_details(now):
@@ -452,8 +454,7 @@ def create_app(settings=None):
         with guard:
             sessions.pop(sid, None)
             if lease and lease['sid'] == sid:
-                lease = None
-                record('操作员退出，操控已锁定')
+                revoke('logout', time.monotonic())
         session.clear()
         return '', 204
 
@@ -479,7 +480,7 @@ def create_app(settings=None):
 
     @app.post('/api/v1/camera')
     def select_camera():
-        nonlocal camera, camera_at, lease
+        nonlocal camera, camera_at
         sid = browser()
         selection = obj()
         value = selection.get('port')
@@ -499,7 +500,6 @@ def create_app(settings=None):
                         or (ota and now < ota['until'])):
                     abort(409, '设备离线、占用或未锁定，请先结束操控与台架任务')
             if camera != value:
-                lease = None
                 camera = value
                 frames.pop(value, None)
                 record(f'切换到相机端口 {value}')
@@ -536,7 +536,7 @@ def create_app(settings=None):
             if wire is not None and operator_links.get(wire) != sid:
                 abort(409, '控制连接已更换，请重新启用')
             if lease or not control_ready(now):
-                abort(409, '请确认车辆在线、实时画面可用，且没有其他操控会话')
+                abort(409, '请确认车辆在线、车端已授权，且没有其他操控会话')
             grant = secrets.randbelow(2**31 - 2) + 1
             lease = dict(sid=sid, grant=grant, boot_id=telemetry.get('boot_id'), seq=0, until=now + IDLE_LEASE_SECONDS,
                          command={}, jog_id=0, job={}, job_until=0, received=now, gap=0, wire=wire)
@@ -622,17 +622,60 @@ def create_app(settings=None):
 
     @app.post('/api/v1/operator/stop')
     def stop():
-        nonlocal lease
         sid = browser()
+        data = obj() if request.data else {}
+        reason = data.get('reason')
+        if reason not in ('manual_stop','window_blur','page_hidden','page_exit','view_change',
+                          'operator_timeout','browser_status_timeout','arm_timeout','confirmation_lost',
+                          'operator_disconnected','operator_error'):
+            reason = 'manual_stop'
         with guard:
-            if lease and lease['sid'] == sid:
-                lease = None
-                record('操作员已停止并锁定')
+            now = time.monotonic()
+            expire(now)
+            if lease and lease['sid'] == sid and data.get('grant', lease['grant']) == lease['grant']:
+                revoke(reason, now)
         return '', 204
+
+    @app.post('/api/v1/operator/mixer')
+    def set_mixer():
+        nonlocal mixer_job
+        sid = browser()
+        data = obj()
+        level, rev = data.get('on'), data.get('rev')
+        if type(level) is not bool or type(rev) is not int or not 1 <= rev <= 32767:
+            abort(400)
+        with guard:
+            now = time.monotonic()
+            expire(now)
+            upper = telemetry.get('upper')
+            if (not control_ready(now) or (lease and lease['sid'] != sid) or
+                    not telemetry.get('boot_id') or not isinstance(upper, dict) or
+                    upper.get('mixer_independent') is not True or upper.get('mixer_rev') != rev or
+                    type(upper.get('mixer_output')) is not bool):
+                abort(409, '车端忙或搅拌状态已变化，请刷新状态后重试')
+            mixer_job = dict(on=level, rev=rev, boot=telemetry['boot_id'], until=now+1.5, sid=sid)
+            record('请求独立搅拌' + ('开启' if level else '关闭'))
+        return '', 202
+
+    def mixer_offer(now):
+        # Single-use compare-and-set. Never replay on reconnect, owner change or reboot.
+        nonlocal mixer_job
+        job = mixer_job
+        if not job:
+            return {}
+        upper = telemetry.get('upper')
+        if (now >= job['until'] or not control_ready(now) or sessions.get(job['sid'],0) <= now
+                or (lease and lease['sid'] != job['sid']) or telemetry.get('boot_id') != job['boot']
+                or not isinstance(upper,dict) or upper.get('mixer_rev') != job['rev']
+                or type(upper.get('mixer_output')) is not bool):
+            mixer_job = None
+            return {}
+        return dict(mix_boot=job['boot'], mix_rev=job['rev'], mix_on=int(job['on']),
+                    mix_ms=int(1000*(job['until']-now)))
 
     @app.post('/api/v1/device/telemetry')
     def report():
-        nonlocal telemetry, telemetry_at
+        nonlocal telemetry, telemetry_at, mixer_job
         device()
         sample = obj()
         now = time.monotonic()
@@ -653,7 +696,11 @@ def create_app(settings=None):
             if (sample.get('boot_id') != telemetry.get('boot_id') or now - telemetry_at > DEVICE_FRESH
                     or sample.get('lan_control') is True):
                 frames.clear()
+            if now - telemetry_at > DEVICE_FRESH:
+                mixer_job = None
             telemetry, telemetry_at = sample, now
+            if mixer_job:
+                mixer_offer(now)
             expire(now)
         return '', 204
 
@@ -669,10 +716,11 @@ def create_app(settings=None):
             if device_link != link:
                 abort(409)
             expire(now)
+            mix = mixer_offer(now)
             last_poll = now
-            offer = bench_offer(now)
+            offer = dict(bench_offer(now), **mix)
             local = telemetry.get('lan_control') is True and now - telemetry_at <= DEVICE_FRESH
-            selected = camera if not local and (lease or now - camera_at < 5) else 0
+            selected = camera if not local and now - camera_at < 5 else 0
             if not lease:
                 job = ota and now < ota['until'] and ota['phase']=='queued'
                 if job:
@@ -687,7 +735,7 @@ def create_app(settings=None):
             if job or any(lease['command'].values()):
                 remaining=min(remaining,250)
             return dict(grant=lease['grant'], boot_id=lease['boot_id'], ttl_ms=remaining, camera=selected, seq=lease['seq'],
-                           **lease['command'], **job)
+                           **lease['command'], **job, **mix)
 
     @sock.route('/api/v1/ws/device')
     def vehicle_socket(ws):
@@ -766,6 +814,7 @@ def create_app(settings=None):
             now = time.monotonic()
             return jsonify(**control_details(now), ota=ota_state(now), drive_max_duty=drive_max_duty(now),
                            firmware=telemetry.get('firmware'), reset_reason=telemetry.get('reset_reason'),
+                           upper=telemetry.get('upper'), armed=telemetry.get('armed'),
                            control_diag=telemetry.get('control_diag'))
 
     @app.get('/api/v1/operator/ota')

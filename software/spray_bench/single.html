@@ -1,0 +1,107 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>单株自动作业</title><style>
+body{margin:auto;max-width:39em;padding:1em;background:#f2f6f3;color:#15382e;font:17px/1.6 system-ui}
+h1{font-size:1.5em}section{background:white;padding:1em;margin:1em 0;border-radius:12px}
+button,input{font:inherit;padding:.55em;border:1px solid #bbc9c5;border-radius:7px}
+button{background:white;color:inherit}button:disabled{opacity:.45}
+footer{position:sticky;bottom:0;background:#f2f6f3;padding:10px 0;display:flex;gap:.5em}
+footer button{flex:1;color:white;background:#15614b}#halt{background:#a62721}
+a{color:#15614b}#phase{font-weight:bold}#note{color:#932a15}</style>
+<a href="/">返回局域网控制台</a><h1>单株自动作业 · Φ25 mm</h1>
+右侧棕色管，位于作业相机画面左半侧。直道净空，开爪能通过。保持本页前台，失联停车。
+<section><div id="phase">读取两板状态…</div><div id="meter"></div><div id="note" role="alert"></div></section>
+<section>首次使用请断开车轮动力，保持主控供电。点计数起点，直推 100 mm，停稳后点读取。<p>
+<button id="zero">计数起点</button> <button id="read">读取</button></p>
+<label>每轮计数 / 100 mm <input id="ticks" type="number" min="80" max="2000" style="width:5em"></label>
+<p><a href="/spray-bench/">标定行程和开合</a> · 滑台须压下下限，退出台架再启动。</p>
+<label><input type="checkbox" id="safe"> 已核对方向、开爪间隙、净空与急停</label><p>
+<label>滑台频率 <select id="speed"><option>3600</option><option>4800</option><option>6000</option><option>7200</option></select> Hz</label><br>
+<label><input type="checkbox" id="wet"> 上升时喷水（首次请空跑）</label></p></section>
+<footer><button id="start" disabled>开始单株作业</button><button id="halt">立即停止</button></footer>
+<script>
+const $=id=>document.getElementById(id),sleep=t=>new Promise(r=>setTimeout(r,t));
+const phases=['待机','张开环臂','停车取像','低速前移','复核中心','合爪与上升','开爪回落并驶离','车尾已见管','已停车，等待回底','单株完成','任务中止'];
+const faults=['','检查标定、下限和两侧净空','板间失联','轮速异常','检查测距或侧方障碍','目标丢失或不明确','已越过中心，请复位','作业距离不符','检查台架故障','车尾未确认通过','超出寻树范围','停止指令或监护中断','下限未释放或未回底'];
+let busy=false,stop=false,ref,last,lease=0;
+$('ticks').value=localStorage.treeTicks||'';
+function msg(t){$('note').textContent=t}
+async function api(path,body){
+ const c=new AbortController(),timer=setTimeout(()=>c.abort(),850);
+ try{
+ const r=await fetch(path,{cache:'no-store',signal:c.signal,...(body?{method:'POST',headers:{'X-Tree-Bench':'1'},body:new URLSearchParams(body)}:{})});
+ const s=await r.json();if(!r.ok)throw Error(s.error||r.status);return s
+ }finally{clearTimeout(timer)}
+}
+function show(s){
+ const [live,p,f,d,roll]=s.tree||[];
+ last=live&&s.available?roll:null;
+ $('phase').textContent=last==null?'需要新版双板和 PID':phases[p]+' '+(faults[f]||'');
+ $('meter').textContent='本段 '+d+' mm · 滑台 '+s.position+' 脉冲 · 泵'+(s.flags&256?'开':'关')+' · 台架码 '+s.reason;
+ const ready=last!=null&&!s.estop&&!s.owner&&[0,9].includes(s.state)&&s.encoders.mode===2&&!s.encoders.fault_mask&&s.limits.available&&s.limits.flags===21&&(s.config&2);
+ $('start').disabled=busy||!ready;
+ if(!busy&&!ready&&last!=null) $('meter').textContent+=' · 请检查下限、夹爪记录、PID 和控制权';
+ return p
+}
+$('zero').onclick=()=>{ref=last;msg('请直推 100 mm，停稳后读取')};
+$('read').onclick=()=>{if(ref==null||last==null)return;const v=Math.round(((last-ref+65536)%65536)/4);if(v<80||v>2000)return msg('计数异常，请检查四轮编码器');$('ticks').value=v;msg('已读取 '+v)};
+function halt(){
+ stop=true;api('/api/stop',{}).then(()=>msg('已发送停止，请确认机构静止')).catch(()=>msg('停止未确认，请立即使用硬件急停'));
+}
+$('halt').onclick=halt;
+function guard(){if(stop||document.hidden)throw Error('操作中止')}
+async function run(){
+ if(busy||document.hidden)return;
+ const speed=[3600,4800,6000,7200].indexOf(Number($('speed').value||3600));
+ if(speed<0)return msg('频率无效');
+ const n=+$('ticks').value,op=$('wet').checked?24:23;
+ if(!$('safe').checked||!Number.isInteger(n)||n<80||n>2000)return msg('先核对测试条件和每轮计数');
+ localStorage.treeTicks=n;busy=true;stop=false;$('start').disabled=true;
+ let own=false,seq=0;
+ try{
+ msg('等待作业相机识别棕色管…');
+ lease=(await api('/api/camera/select?id=1&format=0&preview=1',{})).lease;
+ for(let k=0;;k++){
+  await sleep(180);guard();const v=await api('/api/vision/status');guard();
+  if(v.local_camera===1&&v.exact&&v.fresh&&!v.ambiguous){
+   if(v.error_px>v.width*.03)throw Error('目标已在中心右侧，请重新摆正');
+   break;
+  }
+  if(k>=14)throw Error('请让棕色管完整出现在作业相机内');
+ }
+ guard();const a=await api('/api/spray',{op:1,arg:0});own=true;
+ for(let k=0;;k++){
+  await sleep(100);guard();const s=await api('/api/spray');guard();
+  if(s.ack===a.seq&&s.state===1&&s.result===1&&!(s.flags&4096))break;
+  if(k>=12)throw Error('台架未确认');
+ }
+ const cmd=op=>api('/api/spray',{op,token:a.token,seq:++seq,arg:op===2?0:n+speed*2048});
+ const job=await cmd(op);msg('');const until=performance.now()+1350;
+ while(true){
+  await sleep(180);guard();
+  let s;
+  try{s=await cmd(2)}catch{guard();s=await api('/api/spray')}
+  show(s);
+  if(!s.available||!s.tree[0])throw Error('双板状态过期');
+  if(s.ack===job.seq&&s.result===2)throw Error('启动被拒绝，请核对传感器与标定');
+  if(!s.state||s.state===9){
+   own=false;if(s.ack!==job.seq||s.state===9)msg('已中止，请复核状态');break;
+  }
+  if((!s.owner||s.ack!==job.seq)&&performance.now()>until)throw Error('启动未确认');
+ }
+ }catch(e){
+  if(own&&!stop)try{await api('/api/stop',{})}catch{msg('未收到停止确认，请立即使用硬件急停');return}
+  if(!stop)msg(e.message+'，请确认车辆已停');
+ }finally{
+  if(lease)await api('/api/camera/stop?preview=1&lease='+lease,{}).catch(()=>{});
+  lease=0;busy=false;$('wet').checked=false;$('safe').checked=false;
+ }
+}
+$('start').onclick=run;
+document.onvisibilitychange=()=>{if(document.hidden&&busy)halt()};
+window.onpagehide=()=>{if(busy)navigator.sendBeacon('/api/stop','')};
+async function poll(){
+ if(!busy)try{const s=await api('/api/spray');if(!busy)show(s)}catch{last=null;$('start').disabled=true;$('phase').textContent='车端无响应'}
+ setTimeout(poll,450)
+}
+poll();
+</script></html>

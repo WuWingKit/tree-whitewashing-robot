@@ -89,7 +89,7 @@ const otaPhases = {
   queued: '固件已提交，等候车端确认停止。',
   writing: '车端正在接收并校验固件。',
   rebooting: '目标主控正在重启并检查新版。',
-  confirmed: '升级成功。回到远程操控页，播放画面后可重新启用。',
+  confirmed: '升级成功。回到远程操控页，可直接启用操控。',
   failed: '升级失败。',
   expired: '任务已超时，请查看车端联网状态。',
 };

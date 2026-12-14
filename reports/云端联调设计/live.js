@@ -20,6 +20,9 @@ const robotLive = (() => {
     device_disconnected:'车端控制连接中断', operator_disconnected:'浏览器控制连接中断',
     device_reboot:'车端重启', camera_stale:'相机帧过期', lan_control:'局域网正在使用',
     stm32_offline:'STM32 离线', telemetry_offline:'遥测超时', command_offline:'车端控制通道超时',
+    window_blur:'窗口失焦', page_hidden:'页面转到后台', page_exit:'离开页面', view_change:'切换功能页',
+    manual_stop:'手动锁定', operator_timeout:'浏览器控制确认超时', browser_status_timeout:'浏览器状态超时',
+    confirmation_lost:'车端确认丢失', arm_timeout:'启用确认超时', operator_error:'浏览器指令异常',
     session_expired:'登录已过期', estop:'急停触发'
   };
   function closeLink() {
@@ -29,7 +32,7 @@ const robotLive = (() => {
     if (old) old.close();
   }
   function maintainLink() {
-    if (!active || !playingVideo || document.hidden || !state.ws_available ||
+    if (!active || document.hidden || !state.ws_available ||
         typeof WebSocket === 'undefined') return;
     if (socket) {
       if (!grant && socket.readyState === 1) socket.send('ping');
@@ -45,7 +48,7 @@ const robotLive = (() => {
       socket = undefined;
       link = '';
       retryAfter = performance.now() + 3000;
-      if (grant && bound) trip('控制连接中断，已锁定。恢复后请重新启用。');
+      if (grant && bound) trip('控制连接中断，已锁定。恢复后请重新启用。', 'operator_disconnected');
     };
     current.onmessage = event => {
       if (socket !== current || event.data === 'pong') return;
@@ -83,7 +86,7 @@ const robotLive = (() => {
     return response;
   }
 
-  function stop(notify = true) {
+  function stop(notify = true, reason = 'manual_stop', expected = grant) {
     ++generation;
     grant = seq = 0;
     bound = '';
@@ -94,20 +97,21 @@ const robotLive = (() => {
     armConfirmed = false;
     awaitingJob = null;
     dirty = false;
-    if (notify && active) {
-      fetch(root + '/operator/stop', {method: 'POST', keepalive: true, cache: 'no-store'}).catch(() => {});
+    if (notify && active && expected) {
+      fetch(root + '/operator/stop', {method: 'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({grant:expected, reason}), keepalive: true, cache: 'no-store'}).catch(() => {});
     }
   }
 
-  function trip(reason) {
-    stop();
+  function trip(reason, code = 'operator_error') {
+    stop(true, code);
     onLock(reason);
   }
 
   async function send() {
     if (!grant || inFlight) return;
     if (!armConfirmed && performance.now() >= armDeadline) {
-      trip('未收到车端启用确认，已锁定。请重新启用。');
+      trip('未收到车端启用确认，已锁定。请重新启用。', 'arm_timeout');
       return;
     }
     if (awaitingJob && performance.now() >= awaitingJob.until) {
@@ -115,25 +119,22 @@ const robotLive = (() => {
       onJob('点动确认超时，请先观察机构是否已动作。');
     }
     if (document.hidden) {
-      trip('遥控页已离开前台，已停车并锁定。');
+      trip('遥控页已离开前台，已停车并锁定。', 'page_hidden');
       return;
     }
     const now = performance.now();
     const statusAge = now - lastState;
-    const videoAge = lastFrame === null ? Infinity : now - lastFrame;
-    if (statusAge >= VIEW_RECOVERY_MS || videoAge >= VIEW_RECOVERY_MS) {
-      trip(statusAge >= VIEW_RECOVERY_MS ? '浏览器持续未收到车辆状态，已停车并锁定。'
-        : '浏览器持续未显示新相机画面，已停车并锁定。');
+    if (statusAge >= VIEW_RECOVERY_MS) {
+      trip('浏览器持续未收到车辆状态，已停车并锁定。', 'browser_status_timeout');
       return;
     }
-    const needsPause = statusAge >= STATUS_FRESH_MS || videoAge >= VIDEO_FRESH_MS;
+    const needsPause = statusAge >= STATUS_FRESH_MS;
     if (needsPause !== paused) {
       paused = needsPause;
       desired = neutral;
       job = hold = undefined;
       awaitingJob = null;
-      onPause(paused ? (statusAge >= STATUS_FRESH_MS ? '网页状态更新延迟，已暂停操作。'
-        : '浏览器画面更新延迟，已暂停操作。') : '画面和状态已恢复，请重新按下操作键。');
+      onPause(paused ? '网页状态更新延迟，已暂停操作。' : '状态已恢复，请重新按下操作键。');
     }
     dirty = false;
     const stamp = generation;
@@ -144,7 +145,7 @@ const robotLive = (() => {
       if (!socket || socket.readyState !== 1 || link !== bound || socket.bufferedAmount > 512 ||
           now - lastAck > 300 || seq - ackSeq > 8) {
         closeLink();
-        trip('控制通道积压或应答超时，已停车锁定。');
+        trip('控制通道积压或应答超时，已停车锁定。', 'operator_timeout');
         return;
       }
       try { socket.send(JSON.stringify({...command, stamp:serverStamp})); }
@@ -186,9 +187,8 @@ const robotLive = (() => {
       if (grant && stampGrant === grant) {
         if (!next.lease_owned || !next.control_ready || (armConfirmed && !next.vehicle_confirmed)) {
           const blocker = next.control_blocker;
-          trip(blocker === 'camera_stale' ? '服务器已收不到新相机帧，已停车并锁定。'
-            : blocker === 'command_offline' || blocker === 'telemetry_offline' ? '车辆与云端通信超时，已停车并锁定。'
-            : (causes[blocker || next.last_lock?.reason] || '车端已退出操控') + '，已锁定。请重新启用。');
+          trip(blocker === 'command_offline' || blocker === 'telemetry_offline' ? '车辆与云端通信超时，已停车并锁定。'
+            : (causes[blocker || next.last_lock?.reason] || '车端已退出操控') + '，已锁定。请重新启用。', 'confirmation_lost');
         } else {
           armConfirmed = next.vehicle_confirmed;
           if (awaitingJob && next.jog?.id === awaitingJob.id && next.jog.phase !== 'pending') {
@@ -256,7 +256,7 @@ const robotLive = (() => {
         if (videoURL !== next) URL.revokeObjectURL(next);
       }
     } catch {
-      // Keep the frame timestamp so a missed fetch can pause before it locks.
+      // Age out the image separately from the control heartbeat.
     } finally {
       frameRequest = false;
     }
@@ -284,7 +284,7 @@ const robotLive = (() => {
   setInterval(refreshCamera, 1400);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      if (grant) trip('遥控页已离开前台，已停车并锁定。');
+      if (grant) trip('遥控页已离开前台，已停车并锁定。', 'page_hidden');
       closeLink();
       ++cameraGeneration;
       clearVideo();
@@ -336,18 +336,22 @@ const robotLive = (() => {
       const stamp = ++generation;
       const wire = link;
       const response = await (await request('/operator/arm', wire ? {link: wire} : {})).json();
-      if (wire && link !== wire) { stop(); return false; }
+      if (wire && link !== wire) { stop(true, 'operator_disconnected', response.grant); return false; }
       bound = wire;
       ackSeq = 0;
       lastAck = performance.now();
       serverStamp = response.stamp;
-      if (generation !== stamp) { stop(); return false; }
+      if (generation !== stamp) { stop(true, 'manual_stop', response.grant); return false; }
       grant = response.grant;
       seq = 0;
       armDeadline = performance.now() + 2500;
       armConfirmed = false;
       void send();
       return true;
+    },
+    async setMixer(on, rev) {
+      await request('/operator/mixer', {on,rev}, 1800);
+      void readState();
     },
     async uploadFirmware(image) {
       await request('/operator/ota', image, 30000);
@@ -381,8 +385,6 @@ const robotLive = (() => {
         maintainLink();
         void refreshCamera().then(updateVideo);
       } else {
-        if (grant) trip('画面已暂停，已锁定。');
-        closeLink();
       }
     },
     stop,

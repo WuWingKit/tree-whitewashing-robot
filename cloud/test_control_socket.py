@@ -50,7 +50,15 @@ class SocketTest(unittest.TestCase):
 
     def connect(self, path, headers):
         ws = Client.connect(self.base+path, headers=headers)
-        self.addCleanup(lambda: ws.close() if ws.connected else None)
+        def cleanup():
+            try:
+                if ws.connected:
+                    ws.close()
+            except OSError as exc:
+                # On Windows the reader can close the socket between check and send.
+                if getattr(exc, 'winerror', None) != 10038:
+                    raise
+        self.addCleanup(cleanup)
         return ws
 
     def start(self):

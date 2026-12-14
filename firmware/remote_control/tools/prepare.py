@@ -181,16 +181,11 @@ def prepare_sketch():
     assert ')RCOTA"' not in html
     (sketch/"ota_ui.h").write_text('#pragma once\n#include <pgmspace.h>\nstatic const char OTA_UI[] PROGMEM=R"RCOTA(\n'+html+'\n)RCOTA";\n',encoding="utf-8")
     bench = ROOT.parents[1] / "software/spray_bench"
-    assets = {"BENCH_CSS": "bench.css", "WHEEL_STATUS_JS": "wheel_status.js"}
     declarations = ["#pragma once", "#include <pgmspace.h>"]
-    for symbol, name in assets.items():
-        content = (bench / name).read_text(encoding="utf-8")
-        if ')RCBENCH"' in content:
-            raise ValueError(f"Unsupported C++ raw string delimiter in {name}")
-        declarations.append(f'static const char {symbol}[] PROGMEM=R"RCBENCH({content})RCBENCH";')
-    for symbol, asset in {"BENCH_HTML": bench / "index.html", "BENCH_JS": bench / "bench.js",
+    for symbol, asset in {"BENCH_CSS": bench/"bench.css", "WHEEL_STATUS_JS": bench/"wheel_status.js",
+                          "BENCH_HTML": bench / "index.html", "BENCH_JS": bench / "bench.js",
                           "FIELD_HTML": bench / "field.html", "FIELD_CSS": bench / "field.css", "FIELD_JS": bench / "field.js", "LIMITS_HTML": bench / "limits.html", "LIMITS_JS": bench / "limits.js",
-                          "TREE_ALIGN_HTML": bench.parent / "tree_align/index.html"}.items():
+                          "SINGLE_TREE_HTML": bench / "single.html", "TREE_ALIGN_HTML": bench.parent / "tree_align/index.html"}.items():
         content = asset.read_bytes()
         if symbol in ("BENCH_HTML", "LIMITS_HTML"):
             content = content.replace(b'<html lang="zh-CN">', b'<html lang="zh-CN" data-vehicle="true">', 1)

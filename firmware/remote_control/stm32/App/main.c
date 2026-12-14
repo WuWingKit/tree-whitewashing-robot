@@ -34,6 +34,11 @@ static const uint16_t pins2[]={ROBOT_MOTOR1_IN2_PIN,ROBOT_MOTOR2_IN2_PIN,ROBOT_M
 static const int signs[]={MOTOR1_SIGN,MOTOR2_SIGN,MOTOR3_SIGN,MOTOR4_SIGN};
 static const uint8_t motor_sides[]=MOTOR_LOGICAL_SIDES;
 
+#if ROBOT_HAS_UPPER_ACTUATORS && ROBOT_WIRING_PROFILE == 2
+#include "mixer.h"
+#define TREE_MIXER 1
+static mixer_state_t mixer;
+#endif
 #if ROBOT_HAS_UPPER_ACTUATORS
 #include "spray_store.h"
 #include "slide_axis.h"
@@ -190,6 +195,11 @@ static rc_wheel_pid_t wheel_pid[4];
 static const rc_wheel_pid_config_t wheel_config={ROBOT_WHEEL_FULL_SCALE_CPS,0.6f,1.1f,0.25f};
 #endif
 
+#if ROBOT_HAS_UPPER_ACTUATORS && ROBOT_WHEEL_MODE == 2
+#define TREE_SINGLE 1
+#include "single_tree.h"
+#endif
+
 static void wheel_feedback(uint32_t now) {
     static uint32_t sampled_at;
     const uint32_t elapsed=now-sampled_at;
@@ -205,6 +215,9 @@ static void wheel_feedback(uint32_t now) {
     sampled_at=now;
     const uint8_t overflow=wheel_encoder_sample(wheel_cps,elapsed);
 #if ROBOT_WHEEL_MODE == 2
+#ifdef TREE_SINGLE
+    tree_edges(now,elapsed,overflow);
+#endif
     if(!control.armed || control.estop) return;
     for(unsigned i=0;i<4;++i) {
         int16_t request=control.output[motor_sides[i]];
@@ -213,7 +226,12 @@ static void wheel_feedback(uint32_t now) {
            !rc_wheel_pid_step(&wheel_pid[i],&wheel_config,request,wheel_cps[i],
                               (uint16_t)elapsed,&wheel_pwm[i])) wheel_fault|=(uint8_t)(1u<<i);
     }
-    if(wheel_fault) rc_control_stop(&control,now);
+    if(wheel_fault) {
+        rc_control_stop(&control,now);
+#ifdef TREE_SINGLE
+        if(tree_active())tree_abort(T_WHEEL,now);
+#endif
+    }
 #else
     wheel_fault=overflow;
 #endif
@@ -226,6 +244,9 @@ static void outputs(void) {
     /* Confirmed by the module owner: HIGH=ON, LOW=OFF. */
     uint8_t mask=control.armed && !control.estop?control.upper_output:0;
     if(spray.pump && !control.estop) mask=RC_UPPER_PUMP;
+#ifdef TREE_MIXER
+    mask=(mask&RC_UPPER_PUMP) | (mixer.on && !control.estop ? RC_UPPER_MIXER:0u);
+#endif
     HAL_GPIO_WritePin(ROBOT_IRF1_PORT,ROBOT_IRF1_PIN,(mask&RC_UPPER_MIXER)?GPIO_PIN_SET:GPIO_PIN_RESET);
     HAL_GPIO_WritePin(ROBOT_IRF2_PORT,ROBOT_IRF2_PIN,(mask&RC_UPPER_PUMP)?GPIO_PIN_SET:GPIO_PIN_RESET);
     HAL_GPIO_WritePin(ROBOT_IRF3_PORT,ROBOT_IRF3_PIN,GPIO_PIN_RESET);
@@ -391,6 +412,9 @@ static bool handle_iap(const rc_frame_t *frame) {
     if(frame->type==STM32_IAP_ENTER) {
         if(iap_confirmed && frame->left==STM32_OTA_ENTER_KEY && frame->right==STM32_OTA_VERSION &&
            !control.armed && !control.estop && !control.output[0] && !control.output[1] &&
+#ifdef TREE_MIXER
+           !mixer.on &&
+#endif
            !control.upper_output && !control.test_mode && !servo_uart_active && !applied_test &&
            (spray.state==SPRAY_OFF || spray.state==SPRAY_FAULT ||
             (spray_calibrating(&spray) && !spray.slide_delta && !spray.servo_pending && !spray.hold_mode))) {
@@ -421,10 +445,19 @@ void robot_control_poll(void) {
         static uint32_t last_status;
         uint8_t raw[RC_FRAME_SIZE];rc_frame_t frame;
         uint32_t now=HAL_GetTick();unsigned budget=64;
+#ifdef TREE_MIXER
+        const bool was_stopped=control.estop;
+#endif
         rc_control_estop(&control,HAL_GPIO_ReadPin(ROBOT_STOP_PORT,ROBOT_STOP_PIN)==GPIO_PIN_RESET,now);
+#ifdef TREE_MIXER
+        if(control.estop && (!was_stopped || mixer.on)) mixer_update(&mixer,false);
+#endif
         if(rx_fault) {
             __disable_irq();tail=head;rx_fault=0;__enable_irq();
             parser.used=0;rc_control_stop(&control,now);
+#ifdef TREE_SINGLE
+            if(tree_active())tree_abort(T_LINK,now);
+#endif
 #if ROBOT_HAS_UPPER_ACTUATORS
             spray.hold_mode=0;
 #endif
@@ -441,7 +474,24 @@ void robot_control_poll(void) {
 #ifdef TREE_STM32_SLOT
                 if(handle_iap(&frame)) continue;
 #endif
+#ifdef TREE_MIXER
+                if(frame.type==RC_MIXER_SET) {
+                    mixer_set(&mixer,frame.left,frame.right,control.estop);
+                    continue;
+                }
+                if(frame.type==RC_UPPER && frame.left>=0 && frame.left<=3)
+                    frame.left &= RC_UPPER_PUMP;
+#endif
 #if ROBOT_HAS_UPPER_ACTUATORS
+#ifdef TREE_SINGLE
+                if(tree_active()) {tree_receive(&frame,now);continue;}
+                if(frame.type==RC_SPRAY && (frame.left==RC_TREE_DRY || frame.left==RC_TREE_WET)){
+                    if(!control.estop && !control.armed && !control.test_mode && !applied_test &&
+                       spray.state==SPRAY_CALIBRATE && (int16_t)(frame.seq-spray.last_command)>0)
+                        tree_begin(&frame,now);
+                    continue;
+                }
+#endif
                 if(frame.type==RC_SPRAY) {
                     if(!control.estop && !control.armed && !control.test_mode && !applied_test)
                         spray_command(&spray,&spray_io,&frame,servo_position,now);
@@ -470,6 +520,10 @@ void robot_control_poll(void) {
         }
         rc_control_tick(&control,now);
 #if ROBOT_HAS_UPPER_ACTUATORS
+#ifdef TREE_SINGLE
+        if(tree_active())tree_tick(now);
+        else
+#endif
         if(spray.state==SPRAY_OFF) test_outputs(now);
         else spray_tick(&spray,&spray_io,control.estop,now);
 #endif
@@ -511,6 +565,10 @@ void robot_control_poll(void) {
             frame.type=RC_STATUS_UPPER_GPIO;frame.seq=control.upper_seq;
             frame.left=((ROBOT_IRF1_PORT->ODR&ROBOT_IRF1_PIN)?RC_UPPER_MIXER:0u) |
                        ((ROBOT_IRF2_PORT->ODR&ROBOT_IRF2_PIN)?RC_UPPER_PUMP:0u);
+#ifdef TREE_MIXER
+            frame.left|=RC_MIXER_CAP;
+            frame.seq=mixer.rev;
+#endif
             frame.right=(HAL_GPIO_ReadPin(ROBOT_IRF1_PORT,ROBOT_IRF1_PIN)?RC_UPPER_MIXER:0u) |
                         (HAL_GPIO_ReadPin(ROBOT_IRF2_PORT,ROBOT_IRF2_PIN)?RC_UPPER_PUMP:0u);
             rc_encode(raw,&frame);(void)uart_send_frame(raw);
@@ -607,9 +665,21 @@ void robot_control_poll(void) {
 #endif
         HAL_GPIO_WritePin(GPIOF,GPIO_PIN_9,control.armed?GPIO_PIN_RESET:GPIO_PIN_SET);
         HAL_GPIO_WritePin(GPIOF,GPIO_PIN_10,(now/500u)&1u?GPIO_PIN_RESET:GPIO_PIN_SET);
+#ifdef TREE_SINGLE
+        static uint32_t last_tree;
+        if(now-last_tree>=150u) {
+            frame.type=RC_STATUS_TREE;frame.seq=roll_sum;
+            frame.left=(int16_t)(tree.phase | (tree.error<<8));frame.right=(int16_t)tree_mm();
+            rc_encode(raw,&frame);
+            if(uart_send_frame(raw))last_tree=now;
+        }
+#endif
         tof_tick(now);
         { unsigned index;int16_t mm,status;uint16_t seq;
           if(tof_report(now,&index,&mm,&status,&seq)) {
+#ifdef TREE_SINGLE
+            tree_read(index,mm,status,seq,now);
+#endif
             frame.type=(uint8_t)(0x90u+index);frame.seq=seq;frame.left=mm;frame.right=status;
             rc_encode(raw,&frame);(void)uart_send_frame(raw);
           }
@@ -639,6 +709,17 @@ int main(void) {
     const stm32_ota_footer_t *meta=(const stm32_ota_footer_t *)(TREE_STM32_SLOT+STM32_APP_MAX);
     iap_confirmed=meta->confirmed==0;
     iap_generation=(uint16_t)meta->generation;
+#endif
+#ifdef TREE_MIXER
+    const uint32_t flags=RCC->CSR;
+    __HAL_RCC_CLEAR_RESET_FLAGS();
+    bool power_on=(flags&RCC_CSR_PORRSTF) &&
+        !(flags&(RCC_CSR_SFTRSTF|RCC_CSR_WWDGRSTF|RCC_CSR_IWDGRSTF));
+#ifdef TREE_STM32_SLOT
+    mixer_init(&mixer,power_on,iap_confirmed);
+#else
+    mixer_init(&mixer,power_on,true);
+#endif
 #endif
     HAL_Init();
 #ifdef TREE_STM32_SLOT

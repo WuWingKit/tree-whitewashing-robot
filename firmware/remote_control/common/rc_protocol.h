@@ -13,7 +13,11 @@ extern "C" {
 #define RC_TOF_MM_PER_COUNT 3
 #define RC_TOF_MIN_MM 20
 #define RC_TOF_MAX_REPORTED_MM (255 * RC_TOF_MM_PER_COUNT)
-enum { RC_DRIVE=1, RC_STOP=2, RC_ARM=3, RC_UPPER=4, RC_ACTUATOR=10, RC_SPRAY=0x20,
+/* RC_TREE_FRAME: seq=live link, left=signed horizontal offset in per mille
+ * (999 unavailable), right=source frame counter modulo 65536.
+ * RC_STATUS_TREE: seq=sum of 4 signed wheel edges modulo 65536, left=phase
+ * + 256*fault, right=millimetres for the current leg. No PWM in either. */
+enum { RC_DRIVE=1, RC_STOP=2, RC_ARM=3, RC_UPPER=4, RC_ACTUATOR=10, RC_SPRAY=0x20, RC_TREE_FRAME=0x21, RC_MIXER_SET=0x22, RC_STATUS_TREE=0x96,
        RC_STATUS_DISARMED=0x80, RC_STATUS_ARMED=0x81, RC_STATUS_ESTOP=0x82,
        RC_STATUS_UPPER=0x83, RC_STATUS_CAMERA=0x84, RC_STATUS_ACTUATOR=0x85,
        RC_STATUS_UPPER_GPIO=0x86, RC_STATUS_DRIVE_LIMIT=0x87, RC_STATUS_SERVO_TX=0x89,
@@ -30,7 +34,7 @@ enum { RC_SPRAY_ENTER=1, RC_SPRAY_HEARTBEAT, RC_SPRAY_EXIT, RC_SPRAY_DIRECTION,
        RC_SPRAY_MARK_OPEN, RC_SPRAY_MARK_CLOSE, RC_SPRAY_START_DRY, RC_SPRAY_START_WET, RC_SPRAY_JOG_RATE,
        RC_SPRAY_HOLD_SLIDE, RC_SPRAY_HOLD_SERVO, RC_SPRAY_RESET_CAL, RC_SPRAY_SAVE,
        RC_SPRAY_AUTO_DRY, RC_SPRAY_AUTO_WET, RC_SPRAY_AUTO_LIMITS,
-       RC_SPRAY_WORK_PERCENT, RC_SPRAY_RESET_SLIDE };
+       RC_SPRAY_WORK_PERCENT, RC_SPRAY_RESET_SLIDE, RC_TREE_DRY, RC_TREE_WET };
 typedef enum {
     SPRAY_STOP_OPERATOR=1, SPRAY_STOP_LINK, SPRAY_STOP_ESTOP,
     SPRAY_STOP_SLIDE, SPRAY_STOP_SERVO, SPRAY_STOP_UART, SPRAY_STOP_POSITION,
@@ -72,6 +76,9 @@ enum { RC_TEST_IDLE=0, RC_TEST_SLIDE_A=1, RC_TEST_SLIDE_B=2, RC_TEST_SERVO=3, RC
 /* RC_UPPER: left=CH1/CH2 bit mask, right=0. Reserved CH3/4 stay LOW.
  * RC_STATUS_UPPER: left=applied GPIO mask, right=1 (active-high protocol v1).
  * A report confirms MCU output commands, not motor current or motion. */
+/* New controllers advertise independent CH1 in UPPER_GPIO.left bit 8.
+ * Its seq is the CH1 revision. SET.left=level, SET.right=expected revision. */
+#define RC_MIXER_CAP 0x100
 #define RC_UPPER_MIXER 1u
 #define RC_UPPER_PUMP 2u
 #define RC_UPPER_MASK 3u

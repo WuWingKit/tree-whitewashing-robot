@@ -60,6 +60,9 @@ void TIM3_IRQHandler(void) {
     }
 }
 
+static int32_t sample_edges[4];
+int32_t wheel_last_edges(unsigned wheel) {return sample_edges[wheel];}
+
 uint8_t wheel_encoder_sample(int16_t cps[4],uint32_t elapsed) {
     int32_t delta[4];
     const uint32_t state=__get_PRIMASK();
@@ -69,6 +72,7 @@ uint8_t wheel_encoder_sample(int16_t cps[4],uint32_t elapsed) {
     overcapture=0;
     __set_PRIMASK(state);
     for(unsigned i=0;i<4;++i) {
+        sample_edges[i]=delta[i];
         int64_t speed=(int64_t)delta[i]*1000/elapsed;
         if(speed>32767 || speed<-32767) {
             overflow|=(uint8_t)(1u<<i);

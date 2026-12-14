@@ -31,6 +31,10 @@ const robotOperator = (() => {
     try { camera2Rotated = localStorage.getItem(rotationKey) !== '0'; } catch {}
   }
   let page = 'overview', scenario = 'online', channel = 0;
+  let mixPending = null, mixMessage = '';
+  const mixNote = document.createElement('p');
+  mixNote.className = 'muted';
+  element('toggle-mixer').parentElement.after(mixNote);
   let armed = false, motion = '', mixer = false, pump = false, test = '', heldActuator;
   let testTimer, arming = false, attempt = 0, message = '等待启用';
   const blockMessages = {
@@ -47,7 +51,7 @@ const robotOperator = (() => {
 
   function usable() {
     return page === 'control' && armed && (robotLive
-      ? robotLive.granted && robotLive.vehicleConfirmed && !robotLive.paused && robotLive.hasVideo && robotLive.hasState
+      ? robotLive.granted && robotLive.vehicleConfirmed && !robotLive.paused && robotLive.hasState
       : scenario === 'online');
   }
 
@@ -93,10 +97,10 @@ const robotOperator = (() => {
           (gap != null ? ' · 续约间隔 ' + gap + ' ms' : reason ? ' · 最近锁定 ' + reason : '');
       }
     }
-    const unavailable = !robotLive ? '' : !robotLive.playingVideo ? '请先点「播放画面」。'
+    const unavailable = !robotLive ? ''
       : cloudState.lease_busy ? '另一个页面或操作员正在操控。'
       : blockMessages[cloudState.control_blocker] || (!cloudState.control_ready ? '正在读取小车状态…'
-        : !robotLive.hasState ? '正在刷新车辆状态…' : !robotLive.hasVideo ? '正在等待浏览器显示实时画面…' : '');
+        : !robotLive.hasState ? '正在刷新车辆状态…' : '');
     lock.className = `badge ${ready ? 'good' : armed || arming ? 'warn' : 'off'}`;
     lock.textContent = robotLive?.paused ? '已暂停' : ready ? (robotLive ? '已启用' : '已启用 · 演示') : armed || arming ? '等待车端确认' : '已锁定';
     element('arm-preview').disabled = Boolean(arming || armed || (robotLive
@@ -109,9 +113,24 @@ const robotOperator = (() => {
       button.disabled = !ready || Boolean(test || onDeviceTest || heldActuator);
       button.classList.toggle('active', button.dataset.drive === motion);
     });
-    element('toggle-pump').disabled = element('toggle-mixer').disabled = !ready || Boolean(motion || test || onDeviceTest || heldActuator);
+    element('toggle-pump').disabled = !ready || Boolean(motion || test || onDeviceTest || heldActuator);
     element('toggle-pump').textContent = pump ? '关闭水泵' : '开启水泵';
-    element('toggle-mixer').textContent = mixer ? '关闭搅拌' : '开启搅拌';
+    const upper = cloudState?.telemetry?.upper;
+    const independent = upper?.mixer_independent;
+    if (mixPending && (upper?.mixer_rev !== mixPending.rev || performance.now() >= mixPending.until)) {
+      mixMessage = upper?.mixer_output === mixPending.on && upper?.mixer_rev !== mixPending.rev
+        ? '' : '未确认，请核对输出后重试。';
+      mixPending = null;
+    }
+    const mixKnown = typeof upper?.mixer_output === 'boolean';
+    element('toggle-mixer').disabled = independent
+      ? Boolean(!mixKnown || mixPending || !robotLive.hasState || !cloudState.control_ready || cloudState.lease_busy)
+      : element('toggle-pump').disabled;
+    element('toggle-mixer').textContent = mixPending ? '等待搅拌确认' :
+      (independent ? upper.mixer_output : mixer) ? '关闭搅拌' : '开启搅拌';
+    mixNote.textContent = independent ? mixMessage + '搅拌输出' + (mixKnown ? (upper.mixer_output ? '已开' : '已关') : '未知') +
+      '。上电自动开启，断联和锁车均保持。停搅拌请单独关闭。' :
+      (upper ? '当前固件的搅拌随遥控锁定关闭。' : '等待搅拌状态。');
     const canJog = ready && !motion && !pump && !mixer && !test && !onDeviceTest && !heldActuator;
     const testStatus = robotLive?.state.telemetry?.actuator_test;
     const compatible = !robotLive || testStatus?.protocol === 'zp10s-finite-v1';
@@ -135,7 +154,7 @@ const robotOperator = (() => {
     cameraSource.hidden = !available;
     videoMessage.textContent = robotLive ? (robotLive.playingVideo ? '等待车端上传相机画面' : '画面已暂停')
       : scenario === 'offline' ? '设备离线，等待新画面' : '此相机未连接';
-    videoStatus.textContent = `Hub 端口 ${channel + 1} · ${available ? (robotLive ? '实时画面' : '模拟画面') : '无实时画面'}`;
+    videoStatus.textContent = `Hub 端口 ${channel + 1} · ${available ? (robotLive ? '实时画面' : '模拟画面') : '无实时画面，请在能直接看见小车时操控'}`;
     if (robotLive) {
       const state = robotLive.state, t = state.telemetry, c = t?.cameras?.[channel], v = t?.visual_center;
       const details = element('frame-health');
@@ -161,9 +180,9 @@ const robotOperator = (() => {
     cameraImage.style.transform = transform[motion] || 'scale(1.05)';
   }
 
-  function lock(note = '已停止并锁定', notify = true) {
+  function lock(note = '已停止并锁定', notify = true, reason = 'manual_stop') {
     ++attempt;
-    if (notify) robotLive?.stop();
+    if (notify) robotLive?.stop(true,reason);
     armed = arming = false;
     motion = test = '';
     heldActuator = undefined;
@@ -182,7 +201,6 @@ const robotOperator = (() => {
 
   playback.onclick = () => {
     if (!robotLive) return;
-    if (robotLive.playingVideo && (armed || arming)) lock('画面已暂停，已停车并锁定。');
     robotLive.playVideo(!robotLive.playingVideo);
     render();
   };
@@ -236,7 +254,21 @@ const robotOperator = (() => {
   element('stop-preview').onclick = () => lock();
   element('drive-duty').oninput = () => { updateOutputs(); render(); };
   element('toggle-pump').onclick = () => { if (usable() && !motion && !test) { pump = !pump; updateOutputs(); render(); } };
-  element('toggle-mixer').onclick = () => { if (usable() && !motion && !test) { mixer = !mixer; updateOutputs(); render(); } };
+  element('toggle-mixer').onclick = async () => {
+    const upper = robotLive?.state.telemetry?.upper;
+    if (upper?.mixer_independent) {
+      if (element('toggle-mixer').disabled) return;
+      const pending = {rev:upper.mixer_rev, on:!upper.mixer_output, until:performance.now()+2700};
+      mixPending = pending;
+      mixMessage = '';
+      render();
+      try { await robotLive.setMixer(pending.on,pending.rev); }
+      catch (error) {
+        if (pending === mixPending) { mixPending=null; mixMessage=error.message+'。'; render(); }
+      }
+      return;
+    }
+    if (usable() && !motion && !test) { mixer = !mixer; updateOutputs(); render(); } };
   servoButtons.forEach(button => {
     button.onclick = () => jog(button.textContent, 700, 4, Number(button.dataset.servo));
   });
@@ -269,7 +301,6 @@ const robotOperator = (() => {
       const next = Number(button.dataset.channel);
       if (next === channel) return;
       channel = next;
-      if (armed || arming) lock('切换相机后请重新启用');
       if (robotLive) robotLive.camera(channel + 1);
       else cameraImage.src = channel === 0 ? 'robot-v16.png' : 'robot-side.png';
       render();
@@ -289,13 +320,13 @@ const robotOperator = (() => {
   window.addEventListener('keyup', event => {
     if ((directionAliases[event.key] || event.key.toLowerCase()) === motion) release();
   });
-  window.addEventListener('blur', () => { if (armed || arming) lock('窗口失焦，已停止并锁定'); });
-  window.addEventListener('pagehide', () => lock());
-  document.addEventListener('visibilitychange', () => { if (document.hidden && (armed || arming)) lock('画面已切走，已停止并锁定'); });
+  window.addEventListener('blur', () => { if (armed || arming) lock('窗口失焦，已停止并锁定',true,'window_blur'); });
+  window.addEventListener('pagehide', () => lock(undefined,true,'page_exit'));
+  document.addEventListener('visibilitychange', () => { if (document.hidden && (armed || arming)) lock('页面已切走，已停止并锁定',true,'page_hidden'); });
 
   return {
     show(next) {
-      if (page === 'control' && next !== 'control') lock();
+      if (page === 'control' && next !== 'control') lock(undefined,true,'view_change');
       page = next;
       if (next === 'control' || next === 'camera') {
         element(`${next}-vision`).append(vision);

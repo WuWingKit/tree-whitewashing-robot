@@ -22,7 +22,7 @@ const context=vm.createContext({
  addEventListener:(type,fn)=>docEvents[type]=fn},
  window:{addEventListener:(type,fn)=>events[type]=fn},
  navigator:{sendBeacon:(path)=>{beacons.push(path);return true;}},
- AbortController,URLSearchParams,performance,setInterval:()=>1,
+ AbortController,AbortSignal,URLSearchParams,performance,setInterval:()=>1,
  renderWheelPID(){}, // wheel widget has a separate script; these tests exercise remote-control buttons
  setTimeout:(fn,delay)=>{timers.set(++timerCount,{fn,delay});return timerCount;},
  clearTimeout:id=>timers.delete(id),console,
@@ -192,6 +192,23 @@ console.log('PASS actuator page: continuous slide calibration and release, share
 console.log('PASS browser: unarmed inhibition, hold/release, OTA maintenance lock, turns, space, blur, network failure, cancelled arm');
 console.log('PASS heartbeat: serialized status, prompt release, quiet idle tabs, stale reports and the shared 800 ms response deadline');
 console.log('PASS upper page: independent requests, on/off/on, re-arm with stale status, and global stop');
+// Independent CH1 can be toggled from the locked LAN page without rearming.
+status={...status,online:true,armed:false,owner:false,estop:false,maintenance:false,
+ upper:{available:true,mixer_rev:1,mixer_output:true,reported_mask:0}};
+await refresh();
+assert.equal(element('mixer').disabled,false);
+assert.match(element('mixer').textContent,/关闭/);
+await element('mixer').onclick();
+assert.equal(requests.at(-1).path,'/api/mixer?on=0&rev=1');
+status.upper={...status.upper,mixer_rev:2,mixer_output:false};
+await refresh();
+assert.match(element('mixer').textContent,/开启/);
+await element('mixer').onclick();
+assert.equal(requests.at(-1).path,'/api/mixer?on=1&rev=2');
+status.estop=true;
+await refresh();
+assert.equal(element('mixer').disabled,true);
+console.log('PASS independent CH1: off/on while locked, revision check and stop inhibition');
 const sensorHTML=fs.readFileSync(new URL('../../sensor_test/esp32/main/index.html',import.meta.url),'utf8');
 new vm.Script(sensorHTML.match(/<script>([\s\S]*?)<\/script>/)[1]);
 console.log('PASS camera/TOF page JavaScript syntax');

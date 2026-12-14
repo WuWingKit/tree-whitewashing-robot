@@ -26,7 +26,7 @@
 <h2>运行一株</h2>
 <div class="row">
 <label>工作行程 <select id="workPercent" disabled><option value="50">50%</option><option value="75">75%</option><option value="100" selected>100%</option></select></label>
-<label>滑台频率 <input id="hz" type="number" min="200" max="3600" value="1200"> Hz</label>
+<label>滑台频率 <input id="hz" type="number" min="200" max="7200" value="1200" list="cycleRates"> Hz（200–7200）</label><datalist id="cycleRates"><option value="1200"><option value="3600"><option value="4800"><option value="6000"><option value="7200"></datalist>
 <label><input id="wet" type="checkbox"> 启用水泵</label>
 <button id="start" class="primary" disabled>空跑一次</button>
 </div>

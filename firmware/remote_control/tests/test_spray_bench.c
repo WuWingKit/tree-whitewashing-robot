@@ -15,7 +15,7 @@ static uint32_t remaining_ms;
 static int16_t active_delta;
 
 static bool slide_start(bool direction_a,uint16_t pulses,uint16_t hz) {
-    assert(!pending_slide && pulses>0 && pulses<=RC_SPRAY_JOG_MAX && hz>=200 && hz<=3600);
+    assert(!pending_slide && pulses>0 && pulses<=RC_SPRAY_JOG_MAX && hz>=200 && hz<=RC_SPRAY_MAX_HZ);
     if(refuse_slide) return false;
     pending_slide=true;
     remaining_ms=((uint32_t)pulses*1000u+hz-1u)/hz;
@@ -120,7 +120,8 @@ int main(void) {
     assert(bench.position==0 && physical==-12 && stops==0);
     command(RC_SPRAY_START_DRY,200);
     assert(bench.result==RC_SPRAY_REJECTED && bench.state==SPRAY_DONE);
-    command(RC_SPRAY_AUTO_DRY,200);
+    command(RC_SPRAY_AUTO_DRY,7201);assert(bench.result==RC_SPRAY_REJECTED);
+    command(RC_SPRAY_AUTO_DRY,7200);assert(bench.result==RC_SPRAY_OK && bench.hz==7200);
     for(unsigned i=0;i<4300;++i) {advance(1,false);assert(!bench.pump);}
     assert(bench.state==SPRAY_DONE && physical==-12);
 
