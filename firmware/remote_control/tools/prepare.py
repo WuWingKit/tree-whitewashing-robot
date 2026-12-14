@@ -177,9 +177,8 @@ def prepare_sketch():
         packed = gzip.compress((sketch/asset).read_bytes(), mtime=0)
         declarations.append(f'static const uint8_t {symbol}[] PROGMEM={{'+','.join(str(v) for v in packed)+'};')
     (sketch/"web_ui.h").write_text("\n".join(declarations)+"\n", encoding="utf-8")
-    html=(sketch/"ota.html").read_text(encoding="utf-8")
-    assert ')RCOTA"' not in html
-    (sketch/"ota_ui.h").write_text('#pragma once\n#include <pgmspace.h>\nstatic const char OTA_UI[] PROGMEM=R"RCOTA(\n'+html+'\n)RCOTA";\n',encoding="utf-8")
+    packed = gzip.compress((sketch/"ota.html").read_bytes(), mtime=0)
+    (sketch/"ota_ui.h").write_text('#pragma once\n#include <pgmspace.h>\nstatic const uint8_t OTA_UI[] PROGMEM={'+','.join(map(str,packed))+'};\n',encoding="utf-8")
     bench = ROOT.parents[1] / "software/spray_bench"
     declarations = ["#pragma once", "#include <pgmspace.h>"]
     for symbol, asset in {"BENCH_CSS": bench/"bench.css", "WHEEL_STATUS_JS": bench/"wheel_status.js",

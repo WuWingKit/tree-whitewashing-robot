@@ -13,7 +13,7 @@
 #include "ota_ui.h"
 
 #define DUAL_CAMERA_VERSION "0.6.1-spi-diagnostics"
-#define STM32_HUB_VERSION "0.7.57-front-vision"
+#define STM32_HUB_VERSION "0.7.58-dual-tree"
 #if defined(TREE_CAMERA_STM32_HUB)
 static const char *FW_VERSION=STM32_HUB_VERSION;
 #elif defined(TREE_CAMERA_SPI)
@@ -150,7 +150,8 @@ static void otaRoutes() {
   const char *headers[]={"X-OTA-Token","X-Tree-Bench"};server.collectHeaders(headers,2);
   server.on("/update",HTTP_GET,[](){
     if(!otaAuthenticate()) {otaChallenge();return;}
-    server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",OTA_UI);
+    server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
+    server.send_P(200,"text/html; charset=utf-8",(const char*)OTA_UI,sizeof OTA_UI);
   });
   server.on("/api/ota/prepare",HTTP_POST,otaPrepare);
   server.on("/api/ota/status",HTTP_GET,otaStatus);

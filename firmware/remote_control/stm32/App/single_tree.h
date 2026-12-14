@@ -1,11 +1,10 @@
-/* V4.2 PID build only. One supervised, straight pass with a brown 25 mm
- * pipe already visible to the right camera. No route following or retry.
- * This header is also compiled against simulated IO by test_single_tree.c. */
+/* Supervised single right-side trunk, calibrated 25 mm target. */
 #pragma once
+#include "rc_tree_align_preview.h"
 enum tree_phase { IDLE, OPENING, OBSERVE, CREEP, VERIFY, COATING,
-                  DEPART, PASSING, PARKING, COMPLETE, ABORTED };
+                  DEPART, PASSING, PARKING, COMPLETE, ABORTED, FRONT, SEEK, MEASURE, TRANSFER };
 enum tree_error { T_OK, T_PRECHECK, T_LINK, T_WHEEL, T_RANGE, T_CAMERA, T_MISSED,
-                  T_DEPTH, T_SPRAY, T_TAIL, T_TIMEOUT, T_STOP, T_BASE };
+                  T_DEPTH, T_SPRAY, T_TAIL, T_TIMEOUT, T_STOP, T_BASE, T_CORRECTION };
 typedef struct {
     uint16_t seq;
     int16_t mm,status;
@@ -17,15 +16,18 @@ static struct tree_session {
     enum tree_phase phase;
     enum tree_error error;
     uint32_t start, since, link, depart_at, done_at, zero, frame_at;
-    uint16_t seq, frame, checked, range_seq, scale, goal, before, tail_start;
+    uint16_t seq, frame, checked, range_seq, scale, goal, before, station;
     int16_t offset;
     int32_t travel[4];
-    unsigned frames, ranges, hits, clear, last_hit;
+    unsigned frames, ranges, hits;
+    int first, previous, shift, origin;
+    rc_align_samples_t front_samples;
+    bool route, acquired;
     bool moving, released, have_frame, stopped, settled;
 } tree;
 /* Free rolling reference (mod 65536). Each unit = 1/4 mean encoder edge. */
 static uint16_t roll_sum;
-static bool tree_active(void) {return tree.phase>=OPENING && tree.phase<=PARKING;}
+static bool tree_active(void) {return (tree.phase>=OPENING && tree.phase<=PARKING) || (tree.phase>=FRONT && tree.phase<=TRANSFER);}
 static uint16_t tree_mm(void) {
     int32_t sum=0;
     for(unsigned j=0;j<4;j++) sum+=tree.travel[j];
@@ -67,7 +69,13 @@ static void tree_edges(uint32_t now,uint32_t elapsed,uint8_t overflow) {
         if(!j || x<min_edge)min_edge=x;
         if(!j || x>max_edge)max_edge=x;
     }
-    if((max_edge-min_edge)*100>tree.scale*12 || min_edge < -2 ||
+    /* Wheel pairs on each side must agree even during a differential turn. */
+    for(unsigned j=0;j<4;j++)for(unsigned k=0;k<4;k++){
+        if(motor_sides[j]==motor_sides[k] && (tree.travel[j]-tree.travel[k])*100>tree.scale*12){
+            tree_abort(T_WHEEL,now);return;
+        }
+    }
+    if((max_edge-min_edge)*100>tree.scale*(tree.phase==TRANSFER?90:12) || min_edge < -2 ||
        ((tree.phase==COATING || tree.phase==OPENING) && !tree_quiet()))
         tree_abort(T_WHEEL,now);
 }
@@ -87,53 +95,160 @@ static bool bottom(uint16_t limits){return (limits&63u)==(RC_LIMIT_LOW_RAW|RC_LI
 static bool empty_side(unsigned j) {return probe[j].status==7 || probe[j].mm>=250;}
 static void tree_begin(const rc_frame_t *f,uint32_t now) {
     /* Bits 0..10 carry encoder ticks/100 mm. Bits 11..12 index the cycle speed.
-       Index zero preserves the old 3600 Hz packet. */
+       Bit 13 selects the front-camera approach. Older controllers reject it. */
     const uint16_t scale=(uint16_t)f->right&2047u;
-    const int16_t hz=(int16_t)(3600+1200*((uint16_t)f->right>>11));
+    const int16_t hz=(int16_t)(3600+1200*(((uint16_t)f->right>>11)&3u));
     spray.last_command=f->seq;spray.result=RC_SPRAY_REJECTED;
     tree.phase=ABORTED;tree.error=T_PRECHECK;
     if(spray.state!=SPRAY_CALIBRATE || now-spray.lease_at>=RC_SPRAY_MCU_TIMEOUT_MS ||
        !spray_saved(&spray) || spray.slide_delta || spray.servo_pending || spray.hold_mode ||
        spray.up_a || !bottom(spray_io.limits()) || !tree_quiet() || wheel_fault ||
-       f->right<0 || f->right>8144 || scale<80 || scale>2000 || !tree_probes(now) || !empty_side(1) || !empty_side(2))return;
+       f->right<0 || f->right>16336 || scale<80 || scale>2000 || !tree_probes(now) || !empty_side(1) || !empty_side(2))return;
     spray.position=0;spray.low_set=true;
     if(!spray_ready(&spray))return;
     spray.last_command=(uint16_t)(f->seq-1u);
     const rc_frame_t run={RC_SPRAY,f->seq,f->left==RC_TREE_WET?RC_SPRAY_AUTO_WET:RC_SPRAY_AUTO_DRY,hz};
     spray_command(&spray,&spray_io,&run,servo_position,now);
     if(spray.state!=SPRAY_OPEN_FIRST)return;
-    tree=(struct tree_session){.phase=OPENING,.scale=scale,.seq=f->seq,
+    tree=(struct tree_session){.phase=OPENING,.route=(f->right&8192)!=0,.scale=scale,.seq=f->seq,
              .start=now,.since=now,.link=now,.offset=999};
-    spray.cycle_end+=30000u;
+    spray.cycle_end+=tree.route?105000u:30000u;
 }
-/* Only the paired ESP can refresh this lease. Repeating a UART packet or
- * reusing an image cannot advance the stationary verification counters. */
+/* Distinct wire ranges prevent a delayed front image from ever qualifying
+ * as a centered work image. 998 = decoded, empty work view; -498 = left clip. */
 static void tree_receive(const rc_frame_t *f,uint32_t now) {
     if(f->type==RC_STOP){tree_abort(T_STOP,now);return;}
     if(f->type!=RC_TREE_FRAME || (int16_t)(f->seq-tree.seq)<=0)return;
     if(now-tree.link>=350u){tree_abort(T_LINK,now);return;}
     tree.link=now;tree.seq=f->seq;
-    if(f->left==999){tree.offset=999;return;}
-    if(f->left < -450 || f->left>450){tree.offset=999;return;}
+    const bool front=tree.route && (tree.phase==OPENING || tree.phase==FRONT || tree.phase==SEEK);
+    int x=f->left;
+    if(front && x>=1500 && x<=2500)x-=2000;
+    else if(front && x==2998)x=998;
+    else if(front || (x!=998 && (x < -498 || x>498)))x=999;
+    if(x==999){tree.offset=999;return;}
     if(!tree.have_frame || (int16_t)((uint16_t)f->right-tree.frame)>0){
-        tree.have_frame=true;tree.frame=(uint16_t)f->right;tree.offset=f->left;tree.frame_at=now;
+        tree.have_frame=true;tree.frame=(uint16_t)f->right;tree.offset=(int16_t)x;tree.frame_at=now;
     }
 }
 static void tree_brake(uint32_t now) {
     rc_control_stop(&control,now);tree.moving=false;tree.stopped=false;
 }
-static void tree_drive(uint32_t now) {
+static int16_t tree_request(int speed){
+    int request=speed*tree.scale*RC_MAX_DUTY/(100*ROBOT_WHEEL_FULL_SCALE_CPS);
+    if(request<1)request=1;
+    if(request>330)request=330;
+    return (int16_t)request;
+}
+static void tree_move(uint32_t now,int speed,int bias) {
     if(!tree.moving) {
         const rc_frame_t arm={RC_ARM,tree.seq,0,0};
         if(!rc_control_command(&control,&arm,now)){tree_abort(T_WHEEL,now);return;}
         tree.moving=true;
     }
-    /* Encoder A falling edges per 100 mm, 15 mm/s approach, 25 mm/s exit. */
-    int request=(tree.phase==CREEP?15:25)*tree.scale*RC_MAX_DUTY/(100*ROBOT_WHEEL_FULL_SCALE_CPS);
-    if(request<10)request=10;
-    if(request>80)request=80;
-    const rc_frame_t drive={RC_DRIVE,tree.seq,(int16_t)request,(int16_t)request};
+    const rc_frame_t drive={RC_DRIVE,tree.seq,tree_request(speed+bias),tree_request(speed-bias)};
     if(!rc_control_command(&control,&drive,now))tree_abort(T_WHEEL,now);
+}
+static void tree_drive(uint32_t now) {tree_move(now,tree.phase==CREEP?15:25,0);}
+static int tree_abs(int x){return x<0?-x:x;}
+static int tree_diff(void){
+    int32_t sum=0;
+    for(unsigned j=0;j<4;j++)sum+=motor_sides[j]?-tree.travel[j]:tree.travel[j];
+    return (int)(sum*50/tree.scale);
+}
+static bool tree_image(uint32_t now){
+    return tree.have_frame && tree.offset!=999 && now-tree.frame_at<500u;
+}
+static void tree_ingress(uint32_t now,unsigned d,uint32_t elapsed) {
+    const bool echo=!empty_side(1);
+    if(echo && (probe[1].mm<165 || probe[1].mm>225)){tree_abort(T_DEPTH,now);return;}
+    if(tree.phase==FRONT || tree.phase==SEEK){
+        if(echo){
+            tree_brake(now);
+            if(tree.phase!=SEEK){tree_abort(T_MISSED,now);return;}
+            tree_phase_set(MEASURE,now);tree.range_seq=probe[1].seq;
+            tree.have_frame=false;tree.offset=999;return;
+        }
+        if(!tree_image(now) || (tree.phase==FRONT && tree.offset==998)){
+            if(tree.moving || elapsed>3000u)tree_abort(T_CAMERA,now);
+            return;
+        }
+        if(tree.phase==FRONT){
+            if(d>=600u || elapsed>23000u){tree_abort(T_TIMEOUT,now);return;}
+            if(tree.checked!=tree.frame){
+                tree.checked=tree.frame;
+                if(tree.offset<0 || (tree.frames && (tree.offset+60<tree.first ||
+                   tree_abs(tree.offset-tree.previous)>140))){tree_abort(T_CAMERA,now);return;}
+                if(!tree.frames)tree.first=tree.offset;
+                tree.previous=tree.offset;
+                if(++tree.frames>=2 && d>=5u && tree.offset>=300 && tree.offset>=tree.first+15){
+                    tree.station=(uint16_t)d;tree_phase_set(SEEK,now);
+                }
+            }
+            if(tree.phase==FRONT && tree.frames<2)return;
+        } else if(d-tree.station>520u || elapsed>32000u){tree_abort(T_TIMEOUT,now);return;}
+        tree_move(now,tree.phase==FRONT?32:18,0);return;
+    }
+    if(tree.phase==MEASURE){
+        if(elapsed>5500u){tree_abort(tree_image(now)?T_RANGE:T_CAMERA,now);return;}
+        if(!tree_quiet() || elapsed<350u){
+            tree.front_samples.count=0;tree.range_seq=probe[1].seq;
+            if(elapsed>1200u)tree_abort(T_WHEEL,now);
+            return;
+        }
+        rc_align_samples_t *samples=&tree.front_samples;
+        if(tree.range_seq!=probe[1].seq){
+            tree.range_seq=probe[1].seq;
+            rc_align_sample(samples,now,probe[1].seq,probe[1].at,probe[1].mm,echo);
+        }
+        /* Same three-sample median and two-arc feasibility as /tree-align/.
+         * 110 mm between stations, reserve 26 mm for final visual centering. */
+        const rc_align_plan_t plan=rc_align_preview(samples,now,25,0,110,26,185);
+        if(plan.decision==RC_ALIGN_NEED_DATA)return;
+        for(unsigned j=0;j<3;j++)for(unsigned k=0;k<3;k++)
+            if(samples->mm[j]-samples->mm[k]>6)return;
+        if(plan.decision==RC_ALIGN_REENTER){tree_abort(T_CORRECTION,now);return;}
+        if(tree_image(now)){
+            /* Avoid attempting full lateral correction on a skid-steer base. */
+            int error=(int)plan.median_mm-195;
+            tree.shift=plan.decision==RC_ALIGN_IN_BAND?0:(error>0?error-3:error+3);
+            if(tree.shift>5)tree.shift=5;
+            if(tree.shift< -5)tree.shift=-5;
+            tree.station=(uint16_t)d;tree.origin=tree_diff();
+            tree_phase_set(TRANSFER,now);
+        }
+        return;
+    }
+    /* Two shallow, opposing arcs over 84 mm. Effective track ~252 mm,
+     * peak wheel difference 4*track*shift/L. Follow the triangular wheel
+     * difference with encoder feedback. Final depth always requires ToF0. */
+    if(!tree_image(now)){tree_abort(T_CAMERA,now);return;}
+    if(d<tree.station || d-tree.station>170u || elapsed>12500u){tree_abort(T_TIMEOUT,now);return;}
+    const int s=(int)(d-tree.station);
+    const int diff=tree_diff()-tree.origin;
+    const int ramp=s<42?s:s<84?84-s:0;
+    const int delta=tree.shift*12*ramp/42-diff;
+    if(tree_abs(delta)>14 || (s>=90 && tree_abs(diff)>7)){
+        tree_abort(T_CORRECTION,now);return;
+    }
+    if(echo && s>100){tree_abort(T_RANGE,now);return;}
+    if((tree.offset==998 || tree.offset==-498) && tree.acquired){tree_abort(T_CAMERA,now);return;}
+    if(tree.offset!=998 && tree.offset!=-498){
+        tree.acquired=true;
+        if(tree.offset>30){tree_abort(T_MISSED,now);return;}
+        if(!echo && (s>=84 || (!tree.shift && (s>=65 || tree.offset>=-65))) && tree_abs(diff)<=7){
+            tree_brake(now);tree.station=(uint16_t)d;tree_phase_set(OBSERVE,now);return;
+        }
+        if(tree.offset>=-65){tree_abort(T_CORRECTION,now);return;}
+    }
+    if(!probe[0].status && probe[0].mm<=123 && tree.offset==998){
+        tree_abort(T_CAMERA,now);return;
+    }
+    int bias=(s<84?(s<42?1:-1)*tree.shift*18/7:0)+delta/2;
+    if(bias>15)bias=15;
+    if(bias< -15)bias=-15;
+    /* Difference slope is 2*bias/speed. Clamp to forward-only arcs. */
+    tree_move(now,18,bias);
 }
 static void tree_tick(uint32_t now) {
     const uint16_t flags=spray_io.limits();
@@ -148,20 +263,22 @@ static void tree_tick(uint32_t now) {
         tree_abort(T_SPRAY,now);return;
     }
     if(!tree_probes(now)){tree_abort(T_RANGE,now);return;}
-    if(tree.phase<=VERIFY && spray.state==SPRAY_GO_LOW &&
+    const bool ingress=tree.phase>=FRONT && tree.phase<=TRANSFER;
+    if((tree.phase<=VERIFY || ingress) && spray.state==SPRAY_GO_LOW &&
        (spray.servo!=spray.opened || servo_last_sent!=spray.opened || spray.pump)){
         tree_abort(T_SPRAY,now);return;
     }
-    if(tree.phase<=VERIFY && (!bottom(flags) || !empty_side(1) || !empty_side(2) ||
+    if((tree.phase<=VERIFY || ingress) && (!bottom(flags) || (!ingress && !empty_side(1)) || !empty_side(2) ||
        (!probe[0].status && probe[0].mm<114))){tree_abort(T_DEPTH,now);return;}
-    if(tree.phase<=VERIFY && (now-tree.start>25000u || d>85u)){tree_abort(T_TIMEOUT,now);return;}
+    if(ingress){tree_ingress(now,d,elapsed);return;}
+    if(tree.phase<=VERIFY && (now-tree.start>(tree.route?100000u:25000u) || d>tree.station+85u)){tree_abort(T_TIMEOUT,now);return;}
     if(tree.phase==OPENING) {
         if(spray.state==SPRAY_OPEN_FIRST)spray_tick(&spray,&spray_io,false,now);
-        if(spray.state==SPRAY_GO_LOW && elapsed>=1000u)tree_phase_set(OBSERVE,now);
+        if(spray.state==SPRAY_GO_LOW && elapsed>=1000u)tree_phase_set(tree.route?FRONT:OBSERVE,now);
         return;
     }
     if(tree.phase<=VERIFY) {
-        const bool seen=tree.have_frame && tree.offset!=999 && now-tree.frame_at<500u;
+        const bool seen=tree_image(now) && tree.offset!=998 && tree.offset!=-498;
         const unsigned err=(unsigned)(tree.offset<0?-tree.offset:tree.offset);
         if(!seen){
             if(tree.moving || elapsed>2500u){tree_abort(T_CAMERA,now);return;}
@@ -214,8 +331,8 @@ static void tree_tick(uint32_t now) {
     if(tree.phase==COATING && spray.state==SPRAY_ASCEND && servo_last_sent!=spray.closed){
         tree_abort(T_SPRAY,now);return;
     }
-    if(tree.phase==COATING && spray.state==SPRAY_CLOSE &&
-       (!bottom(flags) || probe[0].status || probe[0].mm<114 || probe[0].mm>123)){tree_abort(T_DEPTH,now);return;}
+    if(tree.phase==COATING && (spray.state==SPRAY_CLOSE || spray.state==SPRAY_ASCEND) &&
+       ((spray.state==SPRAY_CLOSE && !bottom(flags)) || probe[0].status || probe[0].mm<114 || probe[0].mm>123)){tree_abort(T_DEPTH,now);return;}
     if(!(flags&RC_LIMIT_LOW_RAW))tree.released=true;
     if((spray.position>512 && !tree.released) || (tree.released && (flags&RC_LIMIT_LOW_RAW) && spray.position>128)){tree_abort(T_BASE,now);return;}
     spray_tick(&spray,&spray_io,false,now);
@@ -235,6 +352,7 @@ static void tree_tick(uint32_t now) {
     if(spray.state==SPRAY_DONE && !bottom(flags) && now-tree.done_at>300u){
         tree_abort(T_BASE,now);return;
     }
+    if(!empty_side(1)){tree_abort(T_RANGE,now);return;}
     if(tree.phase==PARKING) {
         if(d>185u){tree_abort(T_TAIL,now);return;}
         if(!tree_quiet()){
@@ -247,32 +365,25 @@ static void tree_tick(uint32_t now) {
         }
         return;
     }
-    if(d>=180u || now-tree.depart_at>13000u){tree_abort(T_TAIL,now);return;}
-    if(!empty_side(1)){tree_abort(T_RANGE,now);return;}
-    if(elapsed<350u && tree.phase==DEPART)return;
+    if(d>=155u || now-tree.depart_at>13000u){tree_abort(T_TAIL,now);return;}
+    if(tree.phase==PASSING && elapsed>1600u){tree_abort(T_TAIL,now);return;}
     if(tree.range_seq!=probe[2].seq){
         tree.range_seq=probe[2].seq;
         const int mm=probe[2].mm;
         const bool hit=!probe[2].status && mm>=175 && mm<=215;
         if(!hit && !empty_side(2)){tree_abort(T_RANGE,now);return;}
-        if(tree.phase==DEPART){
-            if(!hit)tree.hits=0;
-            else {
-                if(d<45u || d>130u){tree_abort(T_TAIL,now);return;}
-                if(!tree.hits)tree.tail_start=(uint16_t)d;
-                if(++tree.hits>=3 && d>=tree.tail_start+8u){
-                    tree.last_hit=d;tree_phase_set(PASSING,now);
-                }
-            }
-        } else if(hit){
-            tree.last_hit=d;tree.clear=0;
-        } else if(tree.last_hit<110u && d>=120u) {
-            /* A short echo on the leading edge is not evidence of passage.
-             * Require a hit at/after the nominal rear sensor axis. */
-            tree_abort(T_TAIL,now);return;
-        } else if(d>=135u && tree.last_hit>=110u && ++tree.clear>=3){
-            tree_brake(now);tree_phase_set(PARKING,now);return;
+        if(tree.phase==DEPART && hit){
+            tree_brake(now);
+            if(d<45u || d>130u){tree_abort(T_TAIL,now);return;}
+            tree_phase_set(PASSING,now);tree.range_seq=probe[2].seq;
+            tree.hits=1;return;
+        }
+        if(tree.phase==PASSING){
+            if(!hit){tree_abort(T_TAIL,now);return;}
+            if(tree_quiet() && ++tree.hits>=3)tree_phase_set(PARKING,now);
+            return;
         }
     }
+    if(tree.phase!=DEPART || elapsed<350u)return;
     tree_drive(now);
 }

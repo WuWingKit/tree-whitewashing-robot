@@ -13,8 +13,11 @@ extern "C" {
 #define RC_TOF_MM_PER_COUNT 3
 #define RC_TOF_MIN_MM 20
 #define RC_TOF_MAX_REPORTED_MM (255 * RC_TOF_MM_PER_COUNT)
-/* RC_TREE_FRAME: seq=live link, left=signed horizontal offset in per mille
- * (999 unavailable), right=source frame counter modulo 65536.
+/* RC_TREE_DRY/WET arg: ticks per 100 mm [0:10], speed index [11:12],
+ * bit 13 = front approach. RC_TREE_FRAME seq = live link, right = image
+ * sequence modulo 65536. Left is the display offset in permille. Add
+ * 2000 for front camera. 998/2998 = decoded empty work/front view,
+ * -498 = work entering left, 999 = unavailable/ambiguous (both cameras).
  * RC_STATUS_TREE: seq=sum of 4 signed wheel edges modulo 65536, left=phase
  * + 256*fault, right=millimetres for the current leg. No PWM in either. */
 enum { RC_DRIVE=1, RC_STOP=2, RC_ARM=3, RC_UPPER=4, RC_ACTUATOR=10, RC_SPRAY=0x20, RC_TREE_FRAME=0x21, RC_MIXER_SET=0x22, RC_STATUS_TREE=0x96,
