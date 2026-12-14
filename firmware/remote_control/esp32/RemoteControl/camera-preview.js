@@ -21,6 +21,8 @@
   let expiration = null;
 
   function controls() {
+    image.setAttribute("data-preview-id", String(selected));
+    image.setAttribute("data-preview-lease", lease === null ? "" : String(lease));
     front.disabled = work.disabled = changing;
     pause.disabled = changing || selected < 0;
     front.setAttribute("aria-pressed", String(selected === 0));

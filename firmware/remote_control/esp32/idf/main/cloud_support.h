@@ -293,6 +293,7 @@ bool captureSnapshot(bool urgent) {
       ",\"horizontal_error_permille\":"+(centerFresh?String(brown.center.error_permille):String("null"))+
       ",\"horizontal_error_px\":"+(centerFresh?String(((int)brown.center.width-2*(int)brown.center.box.x-(int)brown.center.box.w)*.5f,2):String("null"))+
       ",\"sample_age_ms\":"+(brown.center.seen?String(centerNow-brown.center.at_ms):String("null"))+"}";
+    report+=",\"lan_visual_stop\":"+visionStatusJSON();
     report+="}";
     cJSON_free(encoded);cJSON_Delete(list);
     // Only exchange ownership under the mutex. Free the superseded report outside it.
@@ -589,7 +590,7 @@ static void cloudTick(uint32_t now) {
         activeCamera.store(0);
         if (!token) cameras_stop();
     }
-    brown_vision_select(activeCamera.load());
+    brown_vision_select(localPreview?(lanPreviewCamera()==1?2u:0u):activeCamera.load());
     if (rc_snapshot_due(now,lastSnapshot,waitingArm || awaitingArm,controlChanged,benchTelemetryFast.load())) {
         lastSnapshot=now;
         if(captureSnapshot(controlChanged)) controlChanged=false;

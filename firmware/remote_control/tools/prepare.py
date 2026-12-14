@@ -171,13 +171,12 @@ def prepare_sketch():
     for name in ["rc_protocol.c", "rc_protocol.h", "rc_ota_image.c", "rc_ota_image.h",
                  "rc_camera_access.h", "rc_tree_align_preview.h"]:
         shutil.copy2(ROOT/"common"/name, sketch/"src"/name)
-    html = (sketch/"index.html").read_text(encoding="utf-8")
-    camera_preview = (sketch/"camera-preview.js").read_text(encoding="utf-8")
-    assert ')RCWEB"' not in html
-    assert ')RCWEB"' not in camera_preview
-    (sketch/"web_ui.h").write_text(
-        '#pragma once\n#include <pgmspace.h>\nstatic const char WEB_UI[] PROGMEM=R"RCWEB(\n'+html+'\n)RCWEB";\n'
-        'static const char CAMERA_PREVIEW_JS[] PROGMEM=R"RCWEB(\n'+camera_preview+'\n)RCWEB";\n', encoding="utf-8")
+    declarations = ["#pragma once", "#include <pgmspace.h>"]
+    for symbol, asset in {"WEB_UI": "index.html", "CAMERA_PREVIEW_JS": "camera-preview.js",
+                          "VISION_PREVIEW_JS": "vision-preview.js"}.items():
+        packed = gzip.compress((sketch/asset).read_bytes(), mtime=0)
+        declarations.append(f'static const uint8_t {symbol}[] PROGMEM={{'+','.join(str(v) for v in packed)+'};')
+    (sketch/"web_ui.h").write_text("\n".join(declarations)+"\n", encoding="utf-8")
     html=(sketch/"ota.html").read_text(encoding="utf-8")
     assert ')RCOTA"' not in html
     (sketch/"ota_ui.h").write_text('#pragma once\n#include <pgmspace.h>\nstatic const char OTA_UI[] PROGMEM=R"RCOTA(\n'+html+'\n)RCOTA";\n',encoding="utf-8")

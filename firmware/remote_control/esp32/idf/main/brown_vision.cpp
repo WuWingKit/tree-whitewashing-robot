@@ -72,8 +72,10 @@ void invalidate_center() {center.valid=false;center.streak=0;}
 void draw_reference(unsigned w,unsigned h,bool centered) {
     for(unsigned y=0;y<h;y++) {
         unsigned value=(y/4u)%2u?40u:230u;
-        uint8_t *p=rgb+3u*((size_t)y*w+w/2u);
-        p[0]=(uint8_t)(centered?0:value);p[1]=(uint8_t)(centered?255:value);p[2]=p[0];
+        for(unsigned x=(w-1u)/2u;x<=w/2u;x++) {
+            uint8_t *p=rgb+3u*((size_t)y*w+x);
+            p[0]=(uint8_t)(centered?0:value);p[1]=(uint8_t)(centered?255:value);p[2]=p[0];
+        }
     }
 }
 }
@@ -206,11 +208,15 @@ extern "C" bool brown_vision_start(void) {
 extern "C" void brown_vision_select(unsigned camera) {
     requested_camera.store(camera<=2u?camera:0u);
 }
-extern "C" size_t brown_vision_copy(unsigned slot,uint8_t *jpeg,size_t capacity,uint32_t *sequence) {
+extern "C" bool brown_vision_selected(unsigned slot) {return worker_started && slot<2u && requested_camera.load()==slot+1u;}
+extern "C" size_t brown_vision_copy_with_age(unsigned slot,uint8_t *jpeg,size_t capacity,uint32_t *sequence,uint32_t *age_ms) {
+    if(age_ms)*age_ms=UINT32_MAX;
     if(!worker_started || slot>1u || !jpeg || !sequence || requested_camera.load()!=slot+1u ||
        xSemaphoreTake(image_lock,pdMS_TO_TICKS(5))!=pdTRUE)return 0;
     const uint32_t now=(uint32_t)(esp_timer_get_time()/1000);
     size_t length=latest_camera==slot+1u && now-latest_source_ms<=1500u && latest_length<=capacity?latest_length:0;
-    if(length){memcpy(jpeg,latest_jpeg,length);*sequence=latest_sequence;}
+    if(length){memcpy(jpeg,latest_jpeg,length);*sequence=latest_sequence;if(age_ms)*age_ms=now-latest_source_ms;}
     xSemaphoreGive(image_lock);return length;
 }
+
+extern "C" size_t brown_vision_copy(unsigned slot,uint8_t *jpeg,size_t capacity,uint32_t *sequence) {return brown_vision_copy_with_age(slot,jpeg,capacity,sequence,nullptr);}

@@ -385,7 +385,7 @@ bool cameras_idle(void) {
 }
 esp_err_t cameras_jpeg(httpd_req_t *req,int id) {
  httpd_resp_set_hdr(req,"Access-Control-Allow-Origin","*");
- httpd_resp_set_hdr(req,"Access-Control-Expose-Headers","X-Frame-Seq, X-Frame-Age-Ms");
+ httpd_resp_set_hdr(req,"Access-Control-Expose-Headers","X-Frame-Seq, X-Frame-Age-Ms, X-Vision-Processed");
 #if defined(TREE_CAMERA_STM32_HUB)
  if(id==0 || id==1) return camera_spi_jpeg(req,(unsigned)id);
 #elif defined(TREE_CAMERA_SPI)

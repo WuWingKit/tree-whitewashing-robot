@@ -10,6 +10,9 @@
 #include "freertos/task.h"
 #include "camera_link.h"
 #include "camera_link_esp.h"
+#ifdef TREE_CAMERA_STM32_HUB
+#include "brown_vision.h"
+#endif
 #include "robot_pinmap.h"
 
 enum { SPI_READY_GPIO = ROBOT_ESP_CAMERA_SPI_READY, SPI_FRESH_MS = 1500, SPI_STOP_MS = 700 };
@@ -231,12 +234,20 @@ esp_err_t camera_spi_jpeg(httpd_req_t *req, unsigned slot)
 {
     uint8_t *copy = heap_caps_malloc(CAMERA_LINK_MAX_JPEG, MALLOC_CAP_SPIRAM);
     if (!copy) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no PSRAM");
-    xSemaphoreTake(lock, portMAX_DELAY);
-    int64_t age = now_ms() - frame_ms;
-    size_t len = enabled && selected_slot==slot && age<=SPI_FRESH_MS ? frame_len : 0;
-    uint32_t seq = frames[slot];
-    if (len) memcpy(copy, completed, len);
-    xSemaphoreGive(lock);
+    int64_t age=0;size_t len=0;uint32_t seq=0;bool processed=false;
+#ifdef TREE_CAMERA_STM32_HUB
+    processed=brown_vision_selected(slot);
+    if(processed) {uint32_t source_age=0;len=brown_vision_copy_with_age(slot,copy,CAMERA_LINK_MAX_JPEG,&seq,&source_age);age=source_age;}
+    else
+#endif
+    {
+        xSemaphoreTake(lock, portMAX_DELAY);
+        age=now_ms()-frame_ms;
+        len=enabled && selected_slot==slot && age>=0 && age<=SPI_FRESH_MS?frame_len:0;
+        seq=frames[slot];if(len)memcpy(copy,completed,len);
+        xSemaphoreGive(lock);
+    }
+    httpd_resp_set_hdr(req,"X-Vision-Processed",processed?"1":"0");
     if (!len) { free(copy); return sensor_busy(req, "waiting for first STM32 JPEG"); }
     char n[32];
     snprintf(n, sizeof n, "%lu", (unsigned long)seq);

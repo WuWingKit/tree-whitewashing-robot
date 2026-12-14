@@ -60,7 +60,13 @@ static uint32_t lanPreviewKey() {
  portEXIT_CRITICAL(&lanPreviewMux);
  return key;
 }
+static int lanPreviewCamera() {
+ const uint32_t now=millis();portENTER_CRITICAL(&lanPreviewMux);
+ const int camera=lanPreview.key && rc_preview_fresh(now,lanPreview.refreshed,LAN_PREVIEW_LEASE_MS)?lanPreview.camera:-1;
+ portEXIT_CRITICAL(&lanPreviewMux);return camera;
+}
 #endif
+#include "vision_support.h"
 static void sensorPreviewTick() {
 #ifdef TREE_SENSOR_USB
  const uint32_t now=millis();
@@ -68,7 +74,11 @@ static void sensorPreviewTick() {
  const bool expired=lanPreview.key && !rc_preview_fresh(now,lanPreview.refreshed,LAN_PREVIEW_LEASE_MS);
  if(expired) lanPreview={};
  portEXIT_CRITICAL(&lanPreviewMux);
- if(expired) (void)cameras_stop();
+ if(expired) {
+#ifdef TREE_CAMERA_STM32_HUB
+ brown_vision_select(0);
+#endif
+ (void)cameras_stop();}
 #endif
 }
 static void sensorReceive(const rc_frame_t &f) {
@@ -101,7 +111,7 @@ static String sensorRangeJSON() {
 }
 static void sensorBeginMaintenance() {
 #ifdef TREE_SENSOR_USB
- resetLanPreview();
+ resetLanPreview();visionBeginMaintenance();
  if(sensorsStarted) (void)cameras_stop();
 #endif
 }
@@ -181,6 +191,9 @@ static void sensorRoutes() {
   }
   esp_err_t e=cameras_select((int)id,(int)format);
   if(homepage && e==ESP_OK) {
+#ifdef TREE_CAMERA_STM32_HUB
+   brown_vision_select(id==1?2u:0u);
+#endif
    if(!key) key=1u+esp_random()%0x7fffffffu;
    const uint32_t now=millis();
    portENTER_CRITICAL(&lanPreviewMux);
@@ -210,6 +223,9 @@ static void sensorRoutes() {
     reply(202,"{\"result\":\"stopped\"}");return;
    }
    resetLanPreview();
+#ifdef TREE_CAMERA_STM32_HUB
+   brown_vision_select(0);
+#endif
   }
   esp_err_t e=cameras_stop();reply(e==ESP_OK?202:503,String("{\"result\":\"")+esp_err_to_name(e)+"\"}");
  });
@@ -246,6 +262,9 @@ static void cameraSerialDiagnostic() {
 static void sensorsStart() {
 #ifdef TREE_SENSOR_USB
  cameras_init();sensorsStarted=true;
+#ifdef TREE_CAMERA_STM32_HUB
+ visionReady=brown_vision_start();
+#endif
  httpd_config_t c=HTTPD_DEFAULT_CONFIG();c.server_port=81;c.ctrl_port=32769;c.stack_size=6144;
  c.lru_purge_enable=true;c.send_wait_timeout=2;c.recv_wait_timeout=2;
  httpd_handle_t h=nullptr;ESP_ERROR_CHECK(httpd_start(&h,&c));

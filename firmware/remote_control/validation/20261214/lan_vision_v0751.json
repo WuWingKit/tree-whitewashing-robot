@@ -1,0 +1,64 @@
+{
+  "date": "2026-12-14",
+  "base_commit": "659b29b268681831a5a3ec41ec080686e2379672",
+  "esp32": {
+    "version": "0.7.51-lan-vision-preview",
+    "flashed": true,
+    "cloud_ota_phase": "confirmed",
+    "bytes": 1286144,
+    "sha256": "aac36fbd4635c9e49b1dee73f4d5fe7565c8b27150b339b0af029c985c3de3ab"
+  },
+  "stm32": {
+    "updated": false,
+    "online": true,
+    "slot": 1,
+    "generation": 9
+  },
+  "behavior": {
+    "observation_only": true,
+    "automatic_stop": false,
+    "automatic_motion": false,
+    "automatic_spraying": false,
+    "horizontal_tolerance_percent": 3,
+    "aligned_new_frames": 2,
+    "center_basis": "visible contour horizontal bounding box",
+    "top_bottom_visibility_required": false,
+    "source_age_limit_ms": 500,
+    "inter_frame_gap_limit_ms": 750,
+    "legacy_vision_stop_endpoint": "410 Gone; sends no control command"
+  },
+  "checks": {
+    "esp32_build": "passed",
+    "visual_center_native": "passed",
+    "brown_detector_native": "passed",
+    "actual_jpeg_encoder": "passed",
+    "opencv_jpeg_decode": "passed",
+    "camera_preview_js": "passed",
+    "remote_control_js": "passed",
+    "slide_web_js": "passed",
+    "vision_read_only_js": "passed"
+  },
+  "sample_calibration": {
+    "profile": "wood-block-20261214-v1",
+    "private_real_camera_frames_replayed": 3,
+    "visible_bbox_centers_x_px": [
+      74,
+      74,
+      73.5
+    ],
+    "width_px": 160,
+    "clipped_top_bottom": true,
+    "horizontal_boundaries_reliable": true,
+    "scope": "Saved frames used for color calibration; not live validation of the final release or a trained tree-trunk/skin classifier."
+  },
+  "operator_visual_check": "pending; operator will inspect final live view",
+  "physical_motion_test": false,
+  "server_deployed": false,
+  "private_images_published": false,
+  "binary_published": false,
+  "ota_attempts": {
+    "submitted": 2,
+    "confirmed": 1,
+    "note": "An earlier queue expired without device download; retry followed a confirmed power cycle."
+  }
+}

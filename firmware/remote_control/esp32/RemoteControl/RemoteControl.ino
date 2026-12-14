@@ -123,6 +123,8 @@ static bool upperMaintenanceReady();
 static void replyControlAck(int code, const char *actuatorError=nullptr);
 static bool webLeaseExpired(uint32_t now, bool motionRequested);
 #include "ota_support.h"
+static bool sprayOwnsControl();
+static bool testBusy();
 #include "sensor_support.h"
 #include "upper_support.h"
 static String wheelStatusJSON();
@@ -211,10 +213,10 @@ void setup() {
   sendFrame(RC_STOP);
   WiFi.mode(WIFI_AP);
   if(!WiFi.softAP(AP_SSID,AP_PASS,1,false,2)) {while(true) {sendFrame(RC_STOP);delay(100);}}
-  server.on("/",HTTP_GET,[](){server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",WEB_UI);});
+  server.on("/",HTTP_GET,[](){server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");server.send_P(200,"text/html; charset=utf-8",(const char*)WEB_UI,sizeof(WEB_UI));});
   server.on("/camera-preview.js",HTTP_GET,[](){
     server.sendHeader("Cache-Control","no-store");
-    server.send_P(200,"text/javascript; charset=utf-8",CAMERA_PREVIEW_JS);
+    server.sendHeader("Content-Encoding","gzip");server.send_P(200,"text/javascript; charset=utf-8",(const char*)CAMERA_PREVIEW_JS,sizeof(CAMERA_PREVIEW_JS));
   });
   server.on("/spray-bench/",HTTP_GET,[](){
     server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
@@ -264,7 +266,11 @@ void setup() {
   server.on("/api/tree-align",HTTP_GET,alignPreviewRequest);
 #endif
   otaRoutes();
-  sensorsStart();sensorRoutes();
+  server.on("/vision-preview.js",HTTP_GET,[](){
+    server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
+    server.send_P(200,"text/javascript; charset=utf-8",(const char*)VISION_PREVIEW_JS,sizeof(VISION_PREVIEW_JS));
+  });
+  sensorsStart();sensorRoutes();visionRoutes();
   server.onNotFound([](){reply(404,"{\"error\":\"not found\"}");});
   server.begin();Serial.print("Open http://");Serial.println(WiFi.softAPIP());
 #ifdef TREE_CAMERA_STM32_HUB

@@ -31,7 +31,7 @@ int main(int argc,char **argv) {
     std::vector<unsigned char> rgb(3*n,25),mask(n),temporary(n);
     std::vector<uint32_t> queue(n);
     for(unsigned y=10;y<110;y++)for(unsigned x=45;x<75;x++) {
-        unsigned offset=3*(y*160+x);rgb[offset]=185;rgb[offset+1]=204;rgb[offset+2]=213;
+        unsigned offset=3*(y*160+x);rgb[offset]=105;rgb[offset+1]=146;rgb[offset+2]=201;
     }
     Memory tiny;tiny.capacity=32;assert(!encode(rgb,tiny));
     brown_result_t result{};
