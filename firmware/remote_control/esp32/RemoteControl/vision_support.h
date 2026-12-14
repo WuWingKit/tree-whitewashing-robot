@@ -18,6 +18,8 @@ static String visionStatusJSON() {
   ",\"fresh\":"+(fresh?"true":"false")+",\"exact\":"+(exact?"true":"false")+
   ",\"coordinate_frame\":\"display_rotate180\",\"center_basis\":\"horizontal_bbox\""+
   ",\"band_permille\":"+String(RC_VISUAL_CENTER_BAND_PERMILLE)+
+  ",\"reference_bp\":"+String(RC_VISUAL_CENTER_REFERENCE_BP)+
+  ",\"reference_x\":"+String(rc_visual_reference_x2(b.width)*.5f,2)+
   ",\"required_frames\":"+String(RC_VISUAL_CENTER_FRAMES)+",\"streak\":"+String(b.center.streak)+
   ",\"centered\":"+(rc_visual_centered(&b.center,now)?"true":"false")+
   ",\"observation_only\":true,\"auto_stop\":false,\"auto_drive\":false"+
@@ -27,7 +29,7 @@ static String visionStatusJSON() {
   const auto &box=b.center.box;
   j+=",\"bbox\":["+String(b.width-box.x-box.w)+","+String(b.height-box.y-box.h)+","+String(box.w)+","+String(box.h)+"]"+
      ",\"center_x\":"+String(b.width-box.x-box.w*.5f,2)+",\"frame_center_x\":"+String(b.width*.5f,2)+
-     ",\"error_px\":"+String((b.width-2*(int)box.x-(int)box.w)*.5f,2);
+     ",\"error_px\":"+String((2*(int)b.width-2*(int)box.x-(int)box.w-(int)rc_visual_reference_x2(b.width))*.5f,2);
  } else j+=",\"bbox\":null,\"center_x\":null,\"frame_center_x\":null,\"error_px\":null";
  return j+"}";
 }

@@ -14,6 +14,7 @@ const robotLive = (() => {
   let onState = () => {}, onFrame = () => {}, onLock = () => {}, onPause = () => {}, onJob = () => {}, onUnauthorized = () => {};
 
   // Bind each grant to a single transport. A reconnected socket never resumes motion.
+  let sentOutput = false;
   let socket, link = '', bound = '', lastAck = 0, serverStamp = 0, retryAfter = 0, ackSeq = 0;
   const causes = {
     input_timeout:'网页续约超时', input_stale:'指令过期', vehicle_rejected:'车端拒绝本次授权',
@@ -141,11 +142,17 @@ const robotLive = (() => {
     const command = {grant, seq: ++seq, ...desired, job, hold, cancel_job: paused};
     job = undefined;
     if (bound) {
+      // Only the neutral handshake may wait through network jitter. Do not
+      // replay motion or alter the server's 250 ms moving deadline.
+      const output = command.left || command.right || command.mixer || command.pump || command.hold || command.job;
+      if (output && !ackSeq) { trip('控制链路尚未确认，已锁定。','operator_timeout'); return; }
+      if (output) sentOutput = true;
+      const handshake = !sentOutput && !ackSeq;
       // Send key-up immediately even when the previous acknowledgement is in transit.
       if (!socket || socket.readyState !== 1 || link !== bound || socket.bufferedAmount > 512 ||
-          now - lastAck > 300 || seq - ackSeq > 8) {
-        closeLink();
+          now - lastAck > (handshake ? 750 : 300) || seq - ackSeq > (handshake ? 13 : 8)) {
         trip('控制通道积压或应答超时，已停车锁定。', 'operator_timeout');
+        closeLink();
         return;
       }
       try { socket.send(JSON.stringify({...command, stamp:serverStamp})); }
@@ -296,7 +303,7 @@ const robotLive = (() => {
     get lockReason() { return causes[state.last_lock?.reason] || state.last_lock?.reason; },
     get transport() { return (grant ? bound : link) ? 'WSS' : 'HTTPS'; },
     get granted() { return Boolean(grant); },
-    get vehicleConfirmed() { return armConfirmed; },
+    get vehicleConfirmed() { return armConfirmed && (!bound || ackSeq > 0); },
     get paused() { return paused; },
     get playingVideo() { return playingVideo; },
     get hasState() { return lastState > 0 && performance.now() - lastState < STATUS_FRESH_MS; },
@@ -338,6 +345,7 @@ const robotLive = (() => {
       const response = await (await request('/operator/arm', wire ? {link: wire} : {})).json();
       if (wire && link !== wire) { stop(true, 'operator_disconnected', response.grant); return false; }
       bound = wire;
+      sentOutput = false;
       ackSeq = 0;
       lastAck = performance.now();
       serverStamp = response.stamp;

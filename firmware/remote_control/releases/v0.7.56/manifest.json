@@ -1,0 +1,22 @@
+{
+  "date": "2026-12-14",
+  "vision_base": "4465413",
+  "version": "0.7.56-vision-mixer",
+  "stm32": {
+    "slot": "B",
+    "generation": 10,
+    "wheel_mode": "pid"
+  },
+  "ota_files": [
+    {
+      "file": "app.bin",
+      "size": 1308400,
+      "sha256": "39c0884ceae87a4db303311a95c2ce0130d65ba268d26fb6f133001d3a6a87fc"
+    },
+    {
+      "file": "stm32_ota.bin",
+      "size": 88088,
+      "sha256": "b74c6e23411ccbafadfbaa96bd8e7308eefefecadeec0c6a21631082418fe2ad"
+    }
+  ]
+}

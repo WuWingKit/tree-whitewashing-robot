@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>树木涂白机器人 · 云端控制台</title>
   <link rel="stylesheet" href="styles.css?v=20261215-field">
-  <script defer src="live.js?v=0.7.52"></script>
-  <script defer src="operator.js?v=0.7.52"></script>
+  <script defer src="live.js?v=0.7.56"></script>
+  <script defer src="operator.js?v=0.7.56"></script>
   <script defer src="wheel_status.js?v=20261208"></script>
-  <script defer src="preview.js?v=20261208-dual-link"></script>
+  <script defer src="preview.js?v=0.7.56"></script>
 </head>
 <body>
   <main id="login" class="login-layout">
@@ -47,8 +47,9 @@
         <button type="button" data-page="camera">摄像头</button>
         <button type="button" data-page="ota">固件升级</button>
         <button type="button" data-page="events">事件记录</button>
-        <a class="nav-link" href="/spray-bench/">单株作业</a>
+        <a class="nav-link" href="/spray-bench/">单次喷涂</a>
         <a class="nav-link" href="http://192.168.4.1/">局域网直连</a>
+        <a class="nav-link" href="http://192.168.4.1/single/" target="_blank" rel="noopener">单株自动作业 · 热点</a>
       </nav>
       <div class="sidebar-bottom"><span id="operator-account">演示账号 · 操作员</span><button id="logout" type="button">退出登录</button></div>
     </aside>
@@ -61,7 +62,7 @@
       </div>
 
       <section id="overview" class="page" aria-labelledby="page-title">
-        <nav class="quick-field" aria-label="现场试验"><a href="/spray-bench/field.html#check">一键出车自检</a><a href="/spray-bench/">单株作业</a><button type="button" data-page="control">进入操控</button></nav>
+        <nav class="quick-field" aria-label="现场试验"><a href="/spray-bench/field.html#check">一键出车自检</a><a href="/spray-bench/">单次喷涂</a><button type="button" data-page="control">进入操控</button></nav>
         <article class="connection panel" aria-live="polite">
           <div><p class="eyebrow">设备连接</p><div class="connection-state"><span id="connection" class="badge"></span><span id="heartbeat" class="muted"></span></div></div>
           <dl class="links"><div><dt>ESP32 → 服务器</dt><dd id="cloud-link"></dd></div><div><dt>STM32 → ESP32</dt><dd id="stm-link"></dd></div><div><dt>无线信号</dt><dd id="rssi"></dd></div></dl>
@@ -106,7 +107,7 @@
           </div>
         </div>
         <div class="detail-grid operations">
-          <article class="panel control-panel"><h2>水泵与搅拌</h2><div class="control-actions"><button type="button" id="toggle-pump" class="secondary">开启水泵</button><button type="button" id="toggle-mixer" class="secondary">开启搅拌</button></div><p class="muted">单株喷涂请从「单株作业」启动。</p></article>
+          <article class="panel control-panel"><h2>水泵与搅拌</h2><div class="control-actions"><button type="button" id="toggle-pump" class="secondary">开启水泵</button><button type="button" id="toggle-mixer" class="secondary">开启搅拌</button></div><p class="muted">定点作业请使用「单次喷涂」。自动行驶需直连车载热点。</p></article>
           <details class="panel control-panel"><summary>手动调试 · 舵机与滑台</summary><div class="control-actions"><button type="button" data-servo="-1" class="secondary">舵机顺时针一步</button><button type="button" data-servo="1" class="secondary">舵机逆时针一步</button><button type="button" data-servo-hold="-1" class="secondary">长按顺时针</button><button type="button" data-servo-hold="1" class="secondary">长按逆时针</button></div><div class="control-actions"><label class="compact-field">驱动器脉冲/圈<input type="number" id="slide-ppr" min="1" max="100000" placeholder="待校准"></label><label class="compact-field">丝杆导程（mm/转）<input type="number" id="slide-lead" min="0.01" max="100" step="0.01" placeholder="待校准"></label></div><div class="control-actions"><button type="button" data-slide="A" class="secondary">长按方向 A</button><button type="button" data-slide="B" class="secondary">长按方向 B</button></div><p class="muted" id="actuator-note">滑台从行程中部开始测试，松手停止。</p></details>
         </div>
       </section>

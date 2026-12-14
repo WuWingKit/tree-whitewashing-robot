@@ -1,0 +1,87 @@
+{
+  "date": "2026-12-14",
+  "base_commit": "c52626f34bbc93079ad4896112d7f500ddd24ac1",
+  "esp32": {
+    "version": "0.7.55-image-center",
+    "flashed": true,
+    "ota_transport": "cloud",
+    "ota_phase": "confirmed",
+    "bytes": 1303920,
+    "sha256": "a3e35b89f4aac3c1bd87fb5a06eab1e907dd74f2760f877f0b352ff2680f2d5c"
+  },
+  "stm32": {
+    "updated": false,
+    "online": true,
+    "slot": 1,
+    "generation": 9,
+    "spray_config": 103,
+    "work_percent": 100
+  },
+  "alignment": {
+    "reference": "fixed geometric image midpoint",
+    "reference_fraction": 0.5,
+    "x_at_160px": 80,
+    "x_at_320px": 160,
+    "band_percent_of_width": 3,
+    "required_distinct_aligned_frames": 2,
+    "source_age_limit_ms": 500,
+    "inter_frame_gap_limit_ms": 750,
+    "observation_only": true,
+    "automatic_stop": false
+  },
+  "detector": {
+    "profile": "wood-block-shadow-20261214-v2",
+    "dim_seed_branch": {
+      "hue_opencv_ranges": [
+        [
+          0,
+          22
+        ],
+        [
+          174,
+          179
+        ]
+      ],
+      "saturation": [
+        35,
+        150
+      ],
+      "value": [
+        35,
+        170
+      ]
+    },
+    "dim_dominant_components_require_vertical_geometry": true,
+    "growth_uses_connected_pixels_only": true,
+    "large_shadow_growth_requires_dense_vertical_body_and_side_contrast": true,
+    "hidden_contour_reconstructed": false
+  },
+  "checks": {
+    "esp32_build_partition_marker_hash": "passed",
+    "native_brown_detector": "passed",
+    "native_visual_center": "passed",
+    "vision_preview_js": "passed",
+    "lan_camera_preview_js": "passed",
+    "remote_control_js": "passed",
+    "slide_web_js": "passed"
+  },
+  "private_camera_replay": {
+    "capture_firmware": "0.7.52-vision-control-link",
+    "frames": 16,
+    "frames_with_candidate": 15,
+    "stable_last_eight_bbox_x": 64,
+    "stable_last_eight_bbox_width_px": [
+      64,
+      65
+    ],
+    "stable_last_eight_bbox_height_px": 120,
+    "exact_physical_object_boundary_ground_truth": false,
+    "images_published": false,
+    "actual_hand_only_negative_frames": 0,
+    "note": "Saved source frames, not a live visual acceptance test of 0.7.55."
+  },
+  "physical_motion_test": false,
+  "server_deployed": false,
+  "operator_visual_check": "pending; not inferred from publication authorization",
+  "binary_published": false
+}

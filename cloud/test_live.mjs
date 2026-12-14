@@ -163,6 +163,10 @@ await tasks.get(260)();
 await tasks.get(150)();
 await live.arm();
 assert.equal(packets.at(-1).hold,undefined);
+for(let n=0;n<7;n++) { clock+=65; await tasks.get(65)(); }
+assert.equal(live.granted,true,'a delayed first neutral ACK can recover');
+assert.equal(live.vehicleConfirmed,false,'motion stays unavailable until ACK');
+ack(packets.at(-1));
 wire.bufferedAmount=1024;
 await tasks.get(65)();
 assert.equal(live.granted,false);

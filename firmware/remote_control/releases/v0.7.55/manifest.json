@@ -1,0 +1,17 @@
+{
+  "target": "tree-robot-esp32s3",
+  "version": "0.7.55-image-center",
+  "size": 1303920,
+  "sha256": "a3e35b89f4aac3c1bd87fb5a06eab1e907dd74f2760f877f0b352ff2680f2d5c",
+  "file": "app.bin",
+  "base_commit": "c52626f34bbc93079ad4896112d7f500ddd24ac1",
+  "profile": "pcb_v2",
+  "camera_topology": "stm32-hub",
+  "slot_bytes": 1310720,
+  "free_bytes": 6800,
+  "device_flashed": true,
+  "ota_transport": "cloud",
+  "server_deployed": false,
+  "stm32_changed": false,
+  "binary_distribution": "local-only; installation-specific OTA authentication is embedded"
+}

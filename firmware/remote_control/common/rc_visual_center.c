@@ -1,5 +1,8 @@
 #include "rc_visual_center.h"
 #include <string.h>
+unsigned rc_visual_reference_x2(unsigned width) {
+    return (width*2u*RC_VISUAL_CENTER_REFERENCE_BP+5000u)/10000u;
+}
 static bool same_target(const brown_box_t *a,const brown_box_t *b) {
     unsigned x0=a->x>b->x?a->x:b->x,y0=a->y>b->y?a->y:b->y;
     unsigned x1=a->x+a->w<b->x+b->w?a->x+a->w:b->x+b->w;
@@ -30,14 +33,16 @@ void rc_visual_center_observe(rc_visual_center_t *s,const brown_result_t *r,
         /* With only one side clipped, the full center's exact coordinate is
          * unknown, but its side relative to the image midpoint is bounded.
          * The console rotates raw camera 2 by 180 degrees. */
-        if(clip_left && !clip_right && s->box.right_support>=250u)s->direction_sign=1;
-        else if(clip_right && !clip_left && s->box.left_support>=250u)s->direction_sign=-1;
+        if(clip_left && !clip_right && s->box.right_support>=250u &&
+           2u*w-2u*s->box.x-s->box.w>=rc_visual_reference_x2(w))s->direction_sign=1;
+        else if(clip_right && !clip_left && s->box.left_support>=250u &&
+                2u*w-2u*s->box.x-s->box.w<=rc_visual_reference_x2(w))s->direction_sign=-1;
         else return;
         s->direction_only=true;
     }
     s->valid=true;
     /* Compare in exact half-pixel units before quantizing the report. */
-    error=(int)w-(2*(int)s->box.x+(int)s->box.w);
+    error=2*(int)w-(2*(int)s->box.x+(int)s->box.w)-(int)rc_visual_reference_x2(w);
     s->error_permille=(int16_t)(error*500/(int)w);
     if(s->exact && (unsigned)(error<0?-error:error)*500u<=w*RC_VISUAL_CENTER_BAND_PERMILLE)
         s->streak=(uint8_t)(continuing && streak<RC_VISUAL_CENTER_FRAMES?streak+1u:

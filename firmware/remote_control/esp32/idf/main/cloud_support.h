@@ -336,7 +336,7 @@ bool captureSnapshot(bool urgent) {
       ",\"direction_sign\":"+String(centerFresh?brown.center.direction_sign:0)+
       ",\"center_kind\":\""+String(!centerFresh?"unavailable":brown.center.exact?"horizontal_bbox":"visible_estimate")+"\""+
       ",\"horizontal_error_permille\":"+(centerFresh?String(brown.center.error_permille):String("null"))+
-      ",\"horizontal_error_px\":"+(centerFresh?String(((int)brown.center.width-2*(int)brown.center.box.x-(int)brown.center.box.w)*.5f,2):String("null"))+
+      ",\"horizontal_error_px\":"+(centerFresh?String((2*(int)brown.center.width-2*(int)brown.center.box.x-(int)brown.center.box.w-(int)rc_visual_reference_x2(brown.center.width))*.5f,2):String("null"))+
       ",\"sample_age_ms\":"+(brown.center.seen?String(centerNow-brown.center.at_ms):String("null"))+"}";
     report+=",\"lan_visual_stop\":"+visionStatusJSON();
     report+="}";

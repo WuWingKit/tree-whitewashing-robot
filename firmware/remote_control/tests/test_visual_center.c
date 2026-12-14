@@ -39,6 +39,10 @@ int main(void) {
     rc_visual_center_observe(&s,&r,160,120,2,2,200);assert(s.valid && s.direction_only && s.direction_sign==-1);
     r=target(0,160);r.boxes[0].horizontal_reliable=false;r.boxes[0].left_support=r.boxes[0].right_support=1000;
     rc_visual_center_observe(&s,&r,160,120,2,3,300);assert(!s.valid && !rc_visual_centered(&s,300));
+    assert(rc_visual_reference_x2(160)==160u && rc_visual_reference_x2(320)==320u);
+    memset(&s,0,sizeof s);r=target(43,41); /* Displayed center 96.5 is no longer the reference. */
+    for(i=1;i<=2;i++)rc_visual_center_observe(&s,&r,160,120,2,i,100*i);
+    assert(s.error_permille==103 && !rc_visual_centered(&s,200));
     puts("PASS visual center: normalized geometry, fresh frames, duplicates, stale data, reliability and camera role");
     return 0;
 }

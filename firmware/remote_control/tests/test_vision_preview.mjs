@@ -18,7 +18,7 @@ const image = elements.get("cameraImage"), result = elements.get("visionResult")
 image.setAttribute("data-preview-id", "1");
 let state = {available: true, local_preview: true, local_camera: 1, fresh: true,
   exact: true, ambiguous: false, centered: false, streak: 1, required_frames: 2,
-  center_x: 80, frame_center_x: 80, error_px: 0, band_permille: 30};
+  center_x: 80, frame_center_x: 80, reference_x: 80, error_px: 0, band_permille: 30};
 let now = 0, fail = false, poll;
 const requests = [];
 vm.runInNewContext(script, {

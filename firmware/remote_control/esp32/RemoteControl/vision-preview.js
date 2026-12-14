@@ -26,7 +26,7 @@
       info.textContent = "顶部和底部可以出画；需要左右边界支持水平中心判断。";
     } else {
       result.textContent = aligned ? "已对齐 · 中线变绿（仅提示）" : `尚未对齐 · 连续有效帧 ${state.streak}/${state.required_frames}`;
-      info.textContent = `目标中心 ${state.center_x.toFixed(1)} px / 画面中心 ${state.frame_center_x.toFixed(1)} px · 偏差 ${state.error_px > 0 ? "+" : ""}${state.error_px.toFixed(1)} px · 容差 ±${state.band_permille / 10}%画宽`;
+      info.textContent = `目标中心 ${state.center_x.toFixed(1)} px / 画面中线 ${state.reference_x.toFixed(1)} px · 偏差 ${state.error_px > 0 ? "+" : ""}${state.error_px.toFixed(1)} px · 容差 ±${state.band_permille / 10}%画宽`;
     }
   }
   async function poll() {
