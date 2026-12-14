@@ -6,8 +6,10 @@ extern "C" {
 #endif
 #define RC_VISUAL_CENTER_BAND_PERMILLE 30u
 #define RC_VISUAL_CENTER_FRAMES 2u
-/* Match the device-side stop observer. The worker consumes latest images at
- * about 3 fps; frame age and interval between source frames are distinct. */
+/* The fixed reference is always the geometric image midpoint (50% width).
+ * It does not depend on the detected target's present location. */
+#define RC_VISUAL_CENTER_REFERENCE_BP 5000u
+/* The worker consumes latest images at about 3 fps. */
 #define RC_VISUAL_CENTER_FRESH_MS 500u
 #define RC_VISUAL_CENTER_GAP_MS 750u
 typedef struct {
@@ -24,6 +26,7 @@ typedef struct {
 void rc_visual_center_observe(rc_visual_center_t *state,const brown_result_t *result,
                              unsigned width,unsigned height,unsigned camera,
                              uint32_t sequence,uint32_t now_ms);
+unsigned rc_visual_reference_x2(unsigned width);
 bool rc_visual_center_fresh(const rc_visual_center_t *state,uint32_t now_ms);
 bool rc_visual_centered(const rc_visual_center_t *state,uint32_t now_ms);
 #ifdef __cplusplus

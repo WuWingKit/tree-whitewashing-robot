@@ -22,10 +22,17 @@ static void hsv_at(const uint8_t *p,bool swap,int *hue,int *saturation,int *valu
     else h=120+30*(r-g)/d;
     *hue=h;
 }
-static bool is_seed(const uint8_t *p,bool swap) {
-    int h,s,v;hsv_at(p,swap,&h,&s,&v);
+static bool strict_seed(int h,int s,int v) {
     return h>=BROWN_SEED_H_MIN && h<=BROWN_H_MAX &&
            s>=BROWN_S_MIN && s<=BROWN_S_MAX && v>=BROWN_V_MIN && v<=BROWN_V_MAX;
+}
+static bool is_seed(const uint8_t *p,bool swap) {
+    int h,s,v;hsv_at(p,swap,&h,&s,&v);
+    /* Shadow can cross hue zero through JPEG/white-balance rounding. This
+     * extra branch is confined to dim, moderately chromatic warm pixels;
+     * dense vertical geometry is checked before it can select a target. */
+    return strict_seed(h,s,v) ||
+        ((h<=22 || h>=174) && s>=35 && s<=150 && v>=35 && v<=170);
 }
 static void morph(const uint8_t *in,uint8_t *out,unsigned w,unsigned h,bool dilate) {
     unsigned x,y;
@@ -186,12 +193,14 @@ bool brown_detect(const uint8_t *rgb,unsigned w,unsigned h,bool swap,uint8_t *ma
     clean_seed(mask,tmp,w,h);
     memcpy(tmp,mask,count);
     for(i=0;i<count;i++)if(tmp[i]) {
-        brown_box_t box;seed_t candidate;unsigned insert=0,j,valid=0,hs=0,ss=0;
+        brown_box_t box;seed_t candidate;unsigned insert=0,j,valid=0,hs=0,ss=0,strict=0;
         n=flood(tmp,w,h,(uint32_t)i,queue);box=measure(queue,n,w,h);
         if(n<24u||n*100u<count*BROWN_MIN_AREA_PERCENT||n*100u>count*55u||box.w<4u||box.h<5u||
            n*100u<(uint32_t)box.w*box.h*35u||(unsigned)box.w*100u<(unsigned)box.h*12u||box.w>(unsigned)box.h*6u)continue;
-        for(j=0;j<n;j++)if(is_seed(rgb+3u*queue[j],swap)){int hh,s,v;hsv_at(rgb+3u*queue[j],swap,&hh,&s,&v);hs+=(unsigned)hh;ss+=(unsigned)s;valid++;}
+        for(j=0;j<n;j++)if(is_seed(rgb+3u*queue[j],swap)){int hh,s,v;hsv_at(rgb+3u*queue[j],swap,&hh,&s,&v);hs+=(unsigned)(hh>=174?0:hh);ss+=(unsigned)s;valid++;if(strict_seed(hh,s,v))strict++;}
         if(!valid)continue;
+        if(strict*10u<n && ((unsigned)box.h*10u<box.w*13u ||
+           n*100u<(uint32_t)box.w*box.h*65u || box.clipped_horizontal))continue;
         candidate.box=box;candidate.seed=(uint32_t)i;candidate.hue=hs/valid;candidate.saturation=ss/valid;
         while(insert<seed_count && seeds[insert].box.pixels>=n)insert++;
         if(insert>=BROWN_MAX_BOXES)continue;
@@ -206,14 +215,14 @@ bool brown_detect(const uint8_t *rgb,unsigned w,unsigned h,bool swap,uint8_t *ma
         memset(mask,0,count);return true;
     }
     {
-        seed_t *seed=seeds;unsigned j;int hlow=(int)seed->hue-6,hhigh=(int)seed->hue+6;
+        seed_t *seed=seeds;unsigned j;int hlow=(int)seed->hue-BROWN_SUPPORT_H_RADIUS,hhigh=(int)seed->hue+BROWN_SUPPORT_H_RADIUS;
         int slow=(int)seed->saturation-BROWN_SUPPORT_S_RADIUS,shigh=(int)seed->saturation+BROWN_SUPPORT_S_RADIUS;
         brown_box_t box;uint8_t reason=0;
-        if(hlow<BROWN_H_MIN)hlow=BROWN_H_MIN;
+        if(hlow<BROWN_SUPPORT_H_MIN)hlow=BROWN_SUPPORT_H_MIN;
         if(hhigh>BROWN_H_MAX+4)hhigh=BROWN_H_MAX+4;
-        if(slow<12)slow=12;
+        if(slow<18)slow=18;
         if(shigh>BROWN_SUPPORT_S_MAX)shigh=BROWN_SUPPORT_S_MAX;
-        for(i=0;i<count;i++){int hh,s,v;hsv_at(rgb+3*i,swap,&hh,&s,&v);tmp[i]=(uint8_t)(mask[i]||(hh>=hlow&&hh<=hhigh&&s>=slow&&s<=shigh&&v>=BROWN_SUPPORT_V_MIN));}
+        for(i=0;i<count;i++){int hh,s,v;hsv_at(rgb+3*i,swap,&hh,&s,&v);tmp[i]=(uint8_t)(mask[i]||(((hh>=hlow&&hh<=hhigh)||hh<=2||hh>=174)&&s>=slow&&s<=shigh&&v>=BROWN_SUPPORT_V_MIN));}
         n=flood(tmp,w,h,seed->seed,queue);box=measure(queue,n,w,h);
         const uint32_t grown_pixels=n;
         const bool initially_coherent=n*100u>=(uint32_t)box.w*box.h*65u ||
@@ -236,7 +245,14 @@ bool brown_detect(const uint8_t *rgb,unsigned w,unsigned h,bool swap,uint8_t *ma
             memset(mask,0,count);return true;
         }
         if(n*100u<(uint32_t)box.w*box.h*BROWN_MIN_FILL_PERCENT)reason|=BROWN_INCOMPLETE_SHAPE;
-        if(n*2u>seed->box.pixels*5u||n*100u>count*55u)reason|=BROWN_INCOMPLETE_GROWTH;
+        /* The bright seed may cover only one side of a shaded trunk. Accept
+         * larger growth only when the measured component itself is tall,
+         * dense and has independently observed left/right boundary contrast.
+         * Never enlarge a rectangle or join separated components. */
+        box.horizontal_support=horizontal_support(rgb,mask,w,&box);
+        const bool shaded_body=(unsigned)box.h*10u>=box.w*12u && !box.clipped_horizontal &&
+            n*100u>=(uint32_t)box.w*box.h*85u && box.horizontal_support>=400u;
+        if((n*2u>seed->box.pixels*5u && !shaded_body)||n*100u>count*55u)reason|=BROWN_INCOMPLETE_GROWTH;
         if(reason) {
             /* A coherent seed may still be shown as partial. Diffuse skin-like
              * regions are rejected instead of getting an invented full box. */

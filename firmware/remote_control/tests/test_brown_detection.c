@@ -82,6 +82,18 @@ int main(void) {
         checked=original;brown_confirm(&confirmation,&checked,0,6,600);assert(checked.count==0);
         checked=original;brown_confirm(&confirmation,&checked,0,7,3000);assert(checked.count==0);
     }
+    /* One physical upright face with red-wrap shadows and a brighter right
+     * side must form one contour, not a box around the bright patch. */
+    background();rectangle(55,0,20,H,67,50,51);rectangle(75,0,20,H,72,58,56);rectangle(95,0,20,H,110,80,65);
+    result=run(false);assert(result.count==1 && result.boxes[0].x==55 && result.boxes[0].w==60);
+    assert(result.boxes[0].horizontal_reliable && result.boxes[0].clipped_vertical);
+    background();rectangle(45,10,30,100,70,51,36);result=run(false);
+    assert(result.count==1 && result.boxes[0].w==30 && result.boxes[0].h==100);
+    background();rectangle(45,10,30,100,50,36,26);result=run(false);assert(result.count==1);
+    background();rectangle(30,45,70,40,100,75,66);rectangle(35,15,6,30,100,75,66);rectangle(55,10,6,35,100,75,66);
+    assert(run(false).count==0); /* Dim diffuse palm/fingers shape, not a dense vertical body. */
+    background();rectangle(45,10,30,100,60,60,60);assert(run(false).count==0);
+    background();rectangle(45,10,30,100,30,35,45);assert(run(false).count==0);
     puts("PASS actual C brown detector: color correction, boxes, negative colors, full view, clipping, noise, multiple regions, bounded memory and drawing");
     return 0;
 }

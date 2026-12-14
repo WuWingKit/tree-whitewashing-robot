@@ -39,7 +39,9 @@ CAD 図は、90° の前方カメラ、70° の右側作業用カメラ、3 台�
 
 ## 実機の状態
 
-**クラウド版 0.7.52 公開 · 2026-12-14** · [引き継ぎと操作手順（中国語）](firmware/remote_control/releases/v0.7.52/README.md)。WebSocket 制御と HTTPS 互換モードに対応しました。統合版 ESP32 はビルド済みで、実機にはまだ書き込んでいません。現在の実機は ESP32 0.7.51、STM32 スロット A・世代 9 です。LAN の位置合わせ表示は案内のみで、自動停止は行いません。
+**現在の実機：ESP32 `0.7.55-image-center`（2026-12-14、クラウド OTA 確認済み）。** STM32 はスロット A・世代 9 のままです。暗い木褐色の輪郭検出を改善し、基準線を画像幅の 50% に固定しました。±3% の範囲で連続 2 枚が整列すると緑色になります。表示のみで、自動停止・噴霧は行いません。実機の画面確認は操作者が行います。[リリース説明（中国語）](firmware/remote_control/releases/v0.7.55/README.md)。
+
+**クラウド版 0.7.52 公開 · 2026-12-14** · [引き継ぎと操作手順（中国語）](firmware/remote_control/releases/v0.7.52/README.md)。WebSocket 制御と HTTPS 互換モードに対応しました。統合版 ESP32 はビルド済みで、当時は実機への書き込み前でした。当時の実機は ESP32 0.7.51、STM32 スロット A・世代 9 です。LAN の位置合わせ表示は案内のみで、自動停止は行いません。
 
 V4.2 試作機は **2026-12-08** に 2 枚の制御基板を OTA で更新しました。ESP32 は **`0.7.29-dual-link-pid`**、STM32 は **スロット A、世代 7** の PID 版で起動を確認しています。ファームウェアのソースは [`87f7934`](https://github.com/WuWingKit/tree-whitewashing-robot/commit/87f7934) です。 [OTA とテレメトリの検証記録](firmware/remote_control/validation/20261208/dual_link_pid.json)
 

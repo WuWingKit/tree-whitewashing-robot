@@ -72,7 +72,8 @@ void invalidate_center() {center.valid=false;center.streak=0;}
 void draw_reference(unsigned w,unsigned h,bool centered) {
     for(unsigned y=0;y<h;y++) {
         unsigned value=(y/4u)%2u?40u:230u;
-        for(unsigned x=(w-1u)/2u;x<=w/2u;x++) {
+        const unsigned raw_reference_x2=2u*w-rc_visual_reference_x2(w);
+        for(unsigned x=(raw_reference_x2-1u)/2u;x<=raw_reference_x2/2u;x++) {
             uint8_t *p=rgb+3u*((size_t)y*w+x);
             p[0]=(uint8_t)(centered?0:value);p[1]=(uint8_t)(centered?255:value);p[2]=p[0];
         }
