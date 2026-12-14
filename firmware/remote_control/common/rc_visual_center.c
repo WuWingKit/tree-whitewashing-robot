@@ -16,7 +16,7 @@ void rc_visual_center_observe(rc_visual_center_t *s,const brown_result_t *r,
     if(camera!=2u || w<3u || h<3u || w>320u || h>240u){memset(s,0,sizeof *s);return;}
     if(s->seen && seq==s->sequence)return; /* Duplicate images never refresh age. */
     if(s->seen && (int32_t)(seq-s->sequence)<0){s->valid=false;s->streak=0;return;}
-    continuing=s->valid && now-s->at_ms<RC_VISUAL_CENTER_FRESH_MS && s->width==w && s->height==h;
+    continuing=s->valid && now-s->at_ms<RC_VISUAL_CENTER_GAP_MS && s->width==w && s->height==h;
     streak=s->streak;s->seen=true;s->sequence=seq;s->at_ms=now;s->width=w;s->height=h;s->valid=false;s->streak=0;
     s->exact=false;s->direction_only=false;s->direction_sign=0;
     if(!r || r->ambiguous || r->count!=1u || (r->boxes[0].incomplete&BROWN_INCOMPLETE_GROWTH) ||

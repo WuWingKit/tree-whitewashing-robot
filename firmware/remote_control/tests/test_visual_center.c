@@ -8,13 +8,15 @@ static brown_result_t target(unsigned x,unsigned width) {
 }
 int main(void) {
     rc_visual_center_t s={0};brown_result_t r=target(60,40);unsigned i;
-    for(i=1;i<=3;i++){rc_visual_center_observe(&s,&r,160,120,2,i,100*i);assert(rc_visual_centered(&s,100*i)==(i==3));}
-    assert(s.error_permille==0);assert(rc_visual_centered(&s,649));assert(!rc_visual_centered(&s,650));
-    rc_visual_center_observe(&s,&r,160,120,2,3,640);assert(!rc_visual_centered(&s,650));
-    rc_visual_center_observe(&s,&r,160,120,2,4,700);assert(s.streak==1);
-    rc_visual_center_observe(&s,&r,160,120,2,4,701);assert(s.streak==1);
-    r=target(64,40);rc_visual_center_observe(&s,&r,160,120,2,5,750);assert(s.streak==2 && s.error_permille==-25);
-    r=target(65,40);rc_visual_center_observe(&s,&r,160,120,2,6,800);assert(s.streak==0); /* 5px > 4.8px band. */
+    for(i=1;i<=2;i++){rc_visual_center_observe(&s,&r,160,120,2,i,100*i);assert(rc_visual_centered(&s,100*i)==(i==2));}
+    assert(s.error_permille==0);assert(rc_visual_centered(&s,699));assert(!rc_visual_centered(&s,700));
+    rc_visual_center_observe(&s,&r,160,120,2,2,640);assert(!rc_visual_centered(&s,700));
+    rc_visual_center_observe(&s,&r,160,120,2,4,1000);assert(s.streak==1);
+    rc_visual_center_observe(&s,&r,160,120,2,4,1001);assert(s.streak==1);
+    r=target(64,40);rc_visual_center_observe(&s,&r,160,120,2,5,1400);assert(s.streak==2 && s.error_permille==-25 && rc_visual_centered(&s,1400));
+    r=target(65,40);rc_visual_center_observe(&s,&r,160,120,2,6,1450);assert(s.streak==0); /* 5 px > 4.8 px band. */
+    r=target(65,39);rc_visual_center_observe(&s,&r,160,120,2,7,1460);assert(s.streak==1); /* 4.5 px remains inside the 4.8 px band. */
+    memset(&s,0,sizeof s);
     r=target(60,40);for(i=7;i<=9;i++)rc_visual_center_observe(&s,&r,160,120,2,i,800+30*i);
     assert(rc_visual_centered(&s,1100));
     r.boxes[0].horizontal_reliable=false;rc_visual_center_observe(&s,&r,160,120,2,10,1120);assert(!rc_visual_centered(&s,1120));

@@ -1,0 +1,14 @@
+{
+  "target": "tree-robot-esp32s3",
+  "version": "0.7.52-vision-control-link",
+  "size": 1302992,
+  "sha256": "266ca8d9a27d9227955f662055dc9e15c0ad0ce2c8e24c7834feae6942fe00dd",
+  "base_lan": "82ce257",
+  "base_control": "aae2628",
+  "profile": "pcb_v2",
+  "camera_topology": "stm32-hub",
+  "slot_bytes": 1310720,
+  "free_bytes": 7728,
+  "device_flashed": false,
+  "server_deployed": true
+}

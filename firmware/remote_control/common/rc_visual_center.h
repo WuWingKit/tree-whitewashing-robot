@@ -5,8 +5,11 @@
 extern "C" {
 #endif
 #define RC_VISUAL_CENTER_BAND_PERMILLE 30u
-#define RC_VISUAL_CENTER_FRAMES 3u
-#define RC_VISUAL_CENTER_FRESH_MS 350u
+#define RC_VISUAL_CENTER_FRAMES 2u
+/* Match the device-side stop observer. The worker consumes latest images at
+ * about 3 fps; frame age and interval between source frames are distinct. */
+#define RC_VISUAL_CENTER_FRESH_MS 500u
+#define RC_VISUAL_CENTER_GAP_MS 750u
 typedef struct {
     uint32_t sequence,at_ms;
     unsigned width,height;

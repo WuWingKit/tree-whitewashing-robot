@@ -85,11 +85,18 @@ async function sample(id,title){
   for(let k=0;k<5&&ok;k++){
    if(k){await wait(210);sample=await status()}
    v=sample.sensors.visual_center;
+   if(!cloud&&!v){
+    const r=await get('/api/vision/status');
+    v={...r,sample_age_ms:r.age_ms,true_center_known:r.exact,
+       fresh:r.fresh&&r.local_preview&&r.local_camera===1&&r.camera===2&&!r.ambiguous};
+    log.snapshots.at(-1).center=v;
+   }
    const delay=cloud?sample.s.telemetry_age_ms:0;
-   recent=v?.fresh===true&&Number.isFinite(delay)&&Number.isFinite(v.sample_age_ms)&&delay+v.sample_age_ms<350;
+   const maxAge=v?.required_frames===2?500:350;
+   recent=v?.fresh===true&&Number.isFinite(delay)&&Number.isFinite(v.sample_age_ms)&&delay+v.sample_age_ms<maxAge;
    if(recent&&v.true_center_known)break;
   }
-  line('作业识别',!recent?'尚无新鲜中心读数，请检查棕色目标、光照和遮挡':v.centered&&v.true_center_known?'车端报告三帧居中，仅供观察':v.true_center_known?'检测到目标，未连续居中':'仅可判断方向，请检查目标边缘',recent&&v.true_center_known?'pass':'warn');
+  line('作业识别',!recent?'尚无新鲜中心读数，请检查棕色目标、光照和遮挡':v.centered&&v.true_center_known?'车端报告连续 '+(v.required_frames||3)+' 帧居中，仅供观察':v.true_center_known?'检测到目标，未连续居中':'仅可判断方向，请检查目标边缘',recent&&v.true_center_known?'pass':'warn');
  }
 }
 async function run(){

@@ -18,7 +18,7 @@ body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;padding:1
 .camera-screen img[data-rotation="180"]{transform:rotate(180deg)}
 .camera-screen img[data-channel-order="swap-rb"]{filter:url(#cameraChannelSwap)}
 .camera-screen [hidden]{display:none}
-.camera-preview p{margin:8px 0 0}
+.camera-preview p{margin:8px 0 0}.vision-panel{border-top:1px solid #dbe3ed;margin-top:14px;padding-top:6px}.vision-panel button{font-size:16px;padding:10px}.vision-panel h3{margin:8px 0}.vision-panel small{margin-top:8px}#visionResult{font-weight:650}#visionResult[data-aligned="true"]{color:#176455}
 
 </style>
 <h1>底盘与上装联合测试</h1>
@@ -34,8 +34,16 @@ body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;padding:1
 </div>
 <div class="camera-screen"><span id="cameraPlaceholder">选择一路摄像头</span><img id="cameraImage" alt="小车摄像头画面" hidden></div>
 <p id="cameraMessage" role="status">两路相机可在此切换。</p>
+<div class="vision-panel">
+<h3>棕色目标与水平对中</h3>
+<p id="visionResult" role="status">等待识别状态</p>
+<p id="visionInfo">先选择作业相机。</p>
+<small>绿框包围当前可见轮廓，白色十字为外接框中心，粉色点为区域质心；虚线为画面中线。左右边界可靠、同一目标连续 2 个有效新帧进入画宽 ±3% 容差带后，中线变绿。</small>
+<small>本版仅显示识别和对齐提示，不自动停车、起步、转向或开泵。目标移出容差带、丢失或画面过期后，对齐提示取消。顶部和底部不必完整出现在画面中。</small>
+</div>
 </section>
 <script src="/camera-preview.js" defer></script>
+<script src="/vision-preview.js" defer></script>
 <p>先架空车轮核对方向。点击“启用遥控”，按住按钮或键盘运动，松开即停止输出。</p>
 <button id="arm">启用遥控</button> <button id="stop">停止并锁定（空格）</button>
 <p>占空比：<strong id="percent">20</strong>% <input id="speed" type="range" min="10" max="30" value="20" step="1"></p>

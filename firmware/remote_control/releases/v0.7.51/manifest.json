@@ -1,0 +1,11 @@
+{
+  "target": "tree-robot-esp32s3",
+  "version": "0.7.51-lan-vision-preview",
+  "size": 1286144,
+  "sha256": "aac36fbd4635c9e49b1dee73f4d5fe7565c8b27150b339b0af029c985c3de3ab",
+  "file": "app.bin",
+  "base_commit": "659b29b268681831a5a3ec41ec080686e2379672",
+  "binary_distribution": "local-only; installation-specific OTA authentication is embedded",
+  "stm32_changed": false,
+  "observation_only": true
+}

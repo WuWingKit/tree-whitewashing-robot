@@ -55,9 +55,9 @@ python firmware/remote_control/tools/flash_integrated.py --port COM10 --esptool 
 
 ## 接口
 
-候选版本 0.7.49-control-link 仅改动 ESP32 和云端通信，尚未烧录。详见[通信说明与验收](../../reports/communication/control-link.md)。
+当前云端为 0.7.52，车端仍为 0.7.51。合并固件已编译，未发起车端 OTA。详见[交接与使用说明](releases/v0.7.52/README.md)。
 
-当前实车版本为 `0.7.48-lan-camera-color`，基于 `860aa37`。2026-12-14 云端 OTA 已确认，用户确认实时画面、方向与颜色正常。STM32 保持 A 槽、第 9 代。热点首页支持前／作业相机切换；重复 CORS 头修复后，浏览器能读取 JPEG。当前 Hub 相机按设备声明应用 180° 旋转和红蓝通道校正。见[版本说明](releases/v0.7.48/README.md)与[验证记录](validation/20261214/lan_camera_v0748.json)。
+历史显示版本为 `0.7.48-lan-camera-color`，基于 `860aa37`。2026-12-14 云端 OTA 已确认，用户确认实时画面、方向与颜色正常。STM32 保持 A 槽、第 9 代。热点首页支持前／作业相机切换；重复 CORS 头修复后，浏览器能读取 JPEG。当前 Hub 相机按设备声明应用 180° 旋转和红蓝通道校正。见[版本说明](releases/v0.7.48/README.md)与[验证记录](validation/20261214/lan_camera_v0748.json)。
 
 - 原 `/api/status` 字段保留，增加 `tof` 数组；旧网页仍可使用。
 - `/api/sensors/status`：测距与相机格式/状态；相机页面使用此接口。

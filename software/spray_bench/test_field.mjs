@@ -32,7 +32,11 @@ async function simulate(cloud,fault=''){
        return {ok:true,status:200,headers:{get:h=>String(h.includes('Age')?(fault==='old'?1600:25):fault==='repeat'?5:frames)},blob:async()=>new Blob(['test'])};
      }
      if(fault==='reboot'&&reads++>0)telemetry.boot_id++;
-     const body=url.endsWith('/state')?{telemetry,command_age_ms:30,telemetry_age_ms:30,device_online:fault!=='offline'}:
+     if(url==='/api/vision/status') return {ok:true,status:200,json:async()=>({
+       camera:2,local_preview:true,local_camera:1,exact:true,fresh:true,age_ms:fault==='oldVision'?500:430,
+       centered:true,required_frames:2,ambiguous:fault==='ambiguous'
+     })};
+     const body=url==='/api/sensors/status'?{...telemetry,visual_center:undefined}:url.endsWith('/state')?{telemetry,command_age_ms:30,telemetry_age_ms:30,device_online:fault!=='offline'}:
         url==='/api/spray'?telemetry.spray:telemetry;
      return {ok:true,status:200,json:async()=>body};
    }
@@ -52,6 +56,6 @@ async function simulate(cloud,fault=''){
  }
 }
 for(const cloud of [false,true])
- for(const fault of ['','repeat','noJPEG','corrupt','old','occupied','cancel','reboot','oldVision',...(cloud?['offline']:[])])
+ for(const fault of ['','repeat','noJPEG','corrupt','old','occupied','cancel','reboot','oldVision',...(cloud?['offline']:['ambiguous'])])
    await simulate(cloud,fault);
-console.log('PASS 19 LAN/cloud camera checks, fault injection, camera-only POST and cleanup');
+console.log('PASS 20 LAN/cloud camera checks, fault injection, camera-only POST and cleanup');

@@ -24,9 +24,8 @@ static void hsv_at(const uint8_t *p,bool swap,int *hue,int *saturation,int *valu
 }
 static bool is_seed(const uint8_t *p,bool swap) {
     int h,s,v;hsv_at(p,swap,&h,&s,&v);
-    return (h>=BROWN_SEED_H_MIN && h<=BROWN_H_MAX && s>=BROWN_S_MIN && s<=BROWN_S_MAX && v>=BROWN_V_MIN) ||
-        (h>=BROWN_PALE_H_MIN && h<=BROWN_H_MAX && s>=BROWN_PALE_S_MIN && s<=BROWN_PALE_S_MAX && v>=BROWN_PALE_V_MIN) ||
-        (h>=BROWN_H_MIN && h<=BROWN_SHADE_H_MAX && s>=BROWN_SHADE_S_MIN && s<=BROWN_SHADE_S_MAX && v>=BROWN_V_MIN && v<=BROWN_SHADE_V_MAX);
+    return h>=BROWN_SEED_H_MIN && h<=BROWN_H_MAX &&
+           s>=BROWN_S_MIN && s<=BROWN_S_MAX && v>=BROWN_V_MIN && v<=BROWN_V_MAX;
 }
 static void morph(const uint8_t *in,uint8_t *out,unsigned w,unsigned h,bool dilate) {
     unsigned x,y;
@@ -208,12 +207,12 @@ bool brown_detect(const uint8_t *rgb,unsigned w,unsigned h,bool swap,uint8_t *ma
     }
     {
         seed_t *seed=seeds;unsigned j;int hlow=(int)seed->hue-6,hhigh=(int)seed->hue+6;
-        int slow=(int)seed->saturation-18,shigh=(int)seed->saturation+18;
+        int slow=(int)seed->saturation-BROWN_SUPPORT_S_RADIUS,shigh=(int)seed->saturation+BROWN_SUPPORT_S_RADIUS;
         brown_box_t box;uint8_t reason=0;
         if(hlow<BROWN_H_MIN)hlow=BROWN_H_MIN;
         if(hhigh>BROWN_H_MAX+4)hhigh=BROWN_H_MAX+4;
         if(slow<12)slow=12;
-        if(shigh>130)shigh=130;
+        if(shigh>BROWN_SUPPORT_S_MAX)shigh=BROWN_SUPPORT_S_MAX;
         for(i=0;i<count;i++){int hh,s,v;hsv_at(rgb+3*i,swap,&hh,&s,&v);tmp[i]=(uint8_t)(mask[i]||(hh>=hlow&&hh<=hhigh&&s>=slow&&s<=shigh&&v>=BROWN_SUPPORT_V_MIN));}
         n=flood(tmp,w,h,seed->seed,queue);box=measure(queue,n,w,h);
         const uint32_t grown_pixels=n;

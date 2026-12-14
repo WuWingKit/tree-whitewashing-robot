@@ -2,7 +2,11 @@
 
 ESP32 和 STM32 使用同一套 `pcb_v2` 固件。两台摄像头通过现有 Hub 接 STM32 USB2。ESP32 上的车载热点保留遥控、传感器页和 ESP32 OTA。云端网页由原服务器提供，ESP32 通过 HTTPS 上传 ToF 与选中的一路相机画面，并接收短租约控制指令。
 
-## 0.7.49 候选版的远程操控
+## 0.7.52 云端与 0.7.51 实车
+
+[当前交接、使用入口和回退说明](../firmware/remote_control/releases/v0.7.52/README.md)
+
+2026-12-14 服务器已经发布。ESP32 实车仍使用 0.7.51，网页可通过 WSS 连服务器，当前车辆通过 HTTPS 接入。合并版 ESP32 0.7.52 编译通过，尚未 OTA。热点作业相机已支持只读标注。下文中标有历史版本号的章节仅记录当时的行为。
 
 [通信改造、验证数据与回退](../reports/communication/control-link.md) · [原链路时间分析](../reports/communication/README.md)
 

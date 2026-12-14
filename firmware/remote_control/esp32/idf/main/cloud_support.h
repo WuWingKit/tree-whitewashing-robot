@@ -321,7 +321,7 @@ bool captureSnapshot(bool urgent) {
       ",\"denoised_permille\":"+String(brown.image.denoised_permille)+
       ",\"highlight_compressed_permille\":"+String(brown.image.highlight_permille)+
       ",\"jpeg_quality\":"+String(CAMERA_IMAGE_JPEG_QUALITY)+
-      ",\"cooperative_rows\":8,\"worker_core\":1,\"front_period_ms\":333,\"work_period_ms\":220}";
+      ",\"cooperative_rows\":8,\"worker_core\":1,\"front_period_ms\":333,\"work_period_ms\":333}";
     const uint32_t centerNow=millis();
     const bool centerFresh=brown.camera==2 && activeCamera.load()==2 && rc_visual_center_fresh(&brown.center,centerNow);
     report+=",\"visual_center\":{\"working_camera\":2,\"observation_only\":"+(String("true"))+
@@ -336,6 +336,7 @@ bool captureSnapshot(bool urgent) {
       ",\"horizontal_error_permille\":"+(centerFresh?String(brown.center.error_permille):String("null"))+
       ",\"horizontal_error_px\":"+(centerFresh?String(((int)brown.center.width-2*(int)brown.center.box.x-(int)brown.center.box.w)*.5f,2):String("null"))+
       ",\"sample_age_ms\":"+(brown.center.seen?String(centerNow-brown.center.at_ms):String("null"))+"}";
+    report+=",\"lan_visual_stop\":"+visionStatusJSON();
     report+="}";
     cJSON_free(encoded);cJSON_Delete(list);
     // Only exchange ownership under the mutex. Free the superseded report outside it.
@@ -528,8 +529,8 @@ void pushTask(void *) {
         if(localBusy.load()) { delay(30); continue; }
         if (h && !reporting && !reportUrgent.load() && lastTelemetryHttp.load()==204 && jpeg && port && !fresh(now,lastFrame,frameInterval)) {
             uint32_t id=0,age=0;
-            const size_t len=brown_vision_copy(port-1,jpeg,maxJpeg,&id,&age);
-            if (len && id!=sentSequence[port-1] && activeCamera.load()==port) {
+            const size_t len=brown_vision_copy_with_age(port-1,jpeg,maxJpeg,&id,&age);
+            if (len && age<=750u && id!=sentSequence[port-1] && activeCamera.load()==port) {
                 lastFrame=now;
                 const char *path=port==1?"/api/v1/device/frame/1":"/api/v1/device/frame/2";
                 char ageHeader[16];
@@ -583,7 +584,7 @@ static void cloudStart() {
     do {bootId=esp_random()&0x7fffffffu;} while(!bootId);
     const bool commandsStarted=xTaskCreate(commandTask,"cloud_commands",8192,nullptr,3,nullptr)==pdPASS;
     const bool telemetryStarted=xTaskCreate(pushTask,"cloud_data",8192,nullptr,2,nullptr)==pdPASS;
-    (void)brown_vision_start();
+    // sensorsStart() already initialized the shared vision worker.
     workersReady=commandsStarted && telemetryStarted;
     authorized=workersReady;
     transportHealthyAt=millis();
@@ -607,6 +608,7 @@ static void cloudTick(uint32_t now) {
         }
     }
     if (!incoming) {
+        brown_vision_select(lanPreviewActive() && lanPreviewCamera()==1 ? 2u : 0u);
         if(bootTrial) cloudOtaTick(now);
         return;
     }
@@ -667,7 +669,7 @@ static void cloudTick(uint32_t now) {
         activeCamera.store(0);
         if (!token) cameras_stop();
     }
-    brown_vision_select(activeCamera.load());
+    brown_vision_select(localPreview?(lanPreviewCamera()==1?2u:0u):activeCamera.load());
     if (rc_snapshot_due(now,lastSnapshot,waitingArm || awaitingArm,controlChanged,benchTelemetryFast.load())) {
         lastSnapshot=now;
         if(captureSnapshot(controlChanged)) controlChanged=false;

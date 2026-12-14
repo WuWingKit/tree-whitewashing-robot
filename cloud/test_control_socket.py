@@ -113,7 +113,8 @@ class SocketTest(unittest.TestCase):
         self.wait_lock('lan_control')
         self.assertEqual(self.post('operator/arm', {}).status_code, 409)
         self.car.send(b'2')
-        self.assertEqual(json.loads(self.car.receive(timeout=1))['grant'], 0)
+        sample = json.loads(self.car.receive(timeout=1))
+        self.assertEqual((sample['grant'],sample['camera']), (0,0))
 
     def test_input_timeout_without_disconnect(self):
         self.start()

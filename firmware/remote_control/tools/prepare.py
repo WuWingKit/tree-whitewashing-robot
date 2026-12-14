@@ -172,8 +172,9 @@ def prepare_sketch():
                  "rc_camera_access.h", "rc_tree_align_preview.h"]:
         shutil.copy2(ROOT/"common"/name, sketch/"src"/name)
     declarations = ["#pragma once", "#include <pgmspace.h>"]
-    for symbol,name in (("WEB_UI","index.html"),("CAMERA_PREVIEW_JS","camera-preview.js")):
-        packed = gzip.compress((sketch/name).read_bytes(), mtime=0)
+    for symbol, asset in {"WEB_UI": "index.html", "CAMERA_PREVIEW_JS": "camera-preview.js",
+                          "VISION_PREVIEW_JS": "vision-preview.js"}.items():
+        packed = gzip.compress((sketch/asset).read_bytes(), mtime=0)
         declarations.append(f'static const uint8_t {symbol}[] PROGMEM={{'+','.join(str(v) for v in packed)+'};')
     (sketch/"web_ui.h").write_text("\n".join(declarations)+"\n", encoding="utf-8")
     html=(sketch/"ota.html").read_text(encoding="utf-8")

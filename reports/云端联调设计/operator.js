@@ -146,9 +146,9 @@ const robotOperator = (() => {
           : c?.frame_age_ms == null || c.frame_age_ms > 1200 ? '等待 USB 新帧'
           : !available ? '车端已采集，等待传输或解码' : '云端帧龄 '+(state.frame_age_ms ?? '—')+' ms';
         const fresh = channel === 1 && framePort === 2 && available && v?.fresh && v.true_center_known &&
-          Number.isFinite(delay) && Number.isFinite(v.sample_age_ms) && v.sample_age_ms + delay < 350 && robotLive.hasState;
+          Number.isFinite(delay) && Number.isFinite(v.sample_age_ms) && v.sample_age_ms + delay < (v.required_frames===2?500:350) && robotLive.hasState;
         details.textContent = !robotLive.playingVideo ? '' : source + (c?.stream_restarts ? ' · 车端重选 '+c.stream_restarts+' 次' : '') + (channel === 1 ?
-          (fresh ? (v.centered ? ' · 已居中（观察）' : ' · 偏差 '+v.horizontal_error_px+' px') : ' · 暂无可靠中心') : '');
+          (fresh ? (v.centered ? ' · 已对齐（仅提示）' : ' · 偏差 '+v.horizontal_error_px+' px') : ' · 暂无可靠中心') : '');
       }
       rotation.hidden = channel !== 1;
       rotation.setAttribute('aria-pressed', String(camera2Rotated));
