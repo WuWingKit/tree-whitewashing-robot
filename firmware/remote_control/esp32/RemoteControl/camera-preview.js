@@ -65,6 +65,10 @@
         throw new Error("车端没有返回预览会话，请重试。");
       lease = id < 0 ? null : detail.lease;
       selected = id;
+      if (id >= 0) {
+        image.setAttribute("data-rotation", detail.rotate_degrees === 180 ? "180" : "0");
+        image.setAttribute("data-channel-order", detail.swap_rb === true ? "swap-rb" : "native");
+      }
       message.textContent = id < 0 ? "选择一路摄像头即可重新预览。" : names[id] + " · 等待首帧";
     } catch (error) {
       selected = -1;

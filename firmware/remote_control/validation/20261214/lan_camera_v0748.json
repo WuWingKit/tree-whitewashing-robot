@@ -1,0 +1,126 @@
+{
+  "date": "2026-12-14",
+  "base_commit": "860aa370120c9f0e95398eb07df746c4cba32c91",
+  "esp32": {
+    "version": "0.7.48-lan-camera-color",
+    "flashed": true,
+    "cloud_ota_phase": "confirmed",
+    "bytes": 1296304,
+    "sha256": "e5dcaed930dd39eddc2dcee25273f4898ebe6f487ab33e69980d8cf819596128"
+  },
+  "stm32": {
+    "updated": false,
+    "slot": 1,
+    "generation": 9,
+    "online": true
+  },
+  "user_confirmation": {
+    "date": "2026-12-14",
+    "reported_by": "user",
+    "live_video": true,
+    "orientation_normal": true,
+    "displayed_color_normal": true,
+    "scope": "Current live view and physical-object comparison, not quantitative colorimetry or detector validation."
+  },
+  "browser_cors_verification": {
+    "version": "0.7.47-lan-camera-cors",
+    "passed": true,
+    "duplicate_cors": false,
+    "runs": [
+      {
+        "camera": "cameraFront",
+        "displayed": true,
+        "distinct_displayed_images": 8
+      },
+      {
+        "camera": "cameraWork",
+        "displayed": true,
+        "distinct_displayed_images": 7
+      },
+      {
+        "camera": "cameraFront",
+        "displayed": true,
+        "distinct_displayed_images": 3
+      }
+    ]
+  },
+  "browser_display_fixture": {
+    "browser_rotation_and_channel_swap_passed": true,
+    "neutral_gray_white_preserved": true,
+    "samples": [
+      {
+        "pixel": [
+          70,
+          45
+        ],
+        "actual_rgb": [
+          100,
+          100,
+          100
+        ],
+        "expected_rgb": [
+          100,
+          100,
+          100
+        ]
+      },
+      {
+        "pixel": [
+          170,
+          45
+        ],
+        "actual_rgb": [
+          225,
+          225,
+          225
+        ],
+        "expected_rgb": [
+          225,
+          225,
+          225
+        ]
+      },
+      {
+        "pixel": [
+          70,
+          95
+        ],
+        "actual_rgb": [
+          190,
+          130,
+          75
+        ],
+        "expected_rgb": [
+          190,
+          130,
+          75
+        ]
+      },
+      {
+        "pixel": [
+          170,
+          95
+        ],
+        "actual_rgb": [
+          20,
+          50,
+          110
+        ],
+        "expected_rgb": [
+          20,
+          50,
+          110
+        ]
+      }
+    ]
+  },
+  "page_tests": [
+    "test_camera_preview.mjs",
+    "test_web.mjs"
+  ],
+  "brown_detection_thresholds_changed": false,
+  "stm32_calibration_preserved": true,
+  "server_deployed": false,
+  "actuator_commands_sent": false,
+  "private_camera_frames_published": false
+}

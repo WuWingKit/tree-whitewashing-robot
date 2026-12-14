@@ -15,6 +15,8 @@ body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;padding:1
 .camera-select [aria-pressed=true]{background:#176455;border-color:#176455;color:white}
 .camera-screen{margin-top:12px;aspect-ratio:4/3;max-height:52vh;background:#182330;border-radius:7px;display:grid;place-items:center;overflow:hidden;color:#e8eef5}
 .camera-screen img{width:100%;height:100%;object-fit:contain;min-height:0}
+.camera-screen img[data-rotation="180"]{transform:rotate(180deg)}
+.camera-screen img[data-channel-order="swap-rb"]{filter:url(#cameraChannelSwap)}
 .camera-screen [hidden]{display:none}
 .camera-preview p{margin:8px 0 0}
 
@@ -22,6 +24,7 @@ body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;padding:1
 <h1>底盘与上装联合测试</h1>
 <p><a href="/update" target="_blank" rel="noopener">固件升级（OTA）</a> · <a href="/sensors" target="_blank" rel="noopener">摄像头与测距</a> · 当前版本 <span id="version">正在读取</span></p>
 <p>当前使用 TreeRobotTest 局域网直连。 <a href="/spray-bench/">打开喷涂台架</a> · <a href="https://robot.qianban.cloud/">打开云端控制台</a></p>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs><filter id="cameraChannelSwap" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="0 0 1 0 0 0 1 0 0 0 1 0 0 0 0 0 0 0 1 0"/></filter></defs></svg>
 <section class="camera-preview" aria-labelledby="cameraHeading">
 <h2 id="cameraHeading">实时摄像头</h2>
 <div class="camera-select">

@@ -1,0 +1,10 @@
+{
+  "target": "tree-robot-esp32s3",
+  "version": "0.7.48-lan-camera-color",
+  "size": 1296304,
+  "sha256": "e5dcaed930dd39eddc2dcee25273f4898ebe6f487ab33e69980d8cf819596128",
+  "file": "app.bin",
+  "base_commit": "860aa370120c9f0e95398eb07df746c4cba32c91",
+  "binary_distribution": "local-only; installation-specific OTA authentication is embedded",
+  "stm32_changed": false
+}
