@@ -280,7 +280,7 @@ bool captureSnapshot(bool urgent) {
       ",\"jpeg_quality\":"+String(CAMERA_IMAGE_JPEG_QUALITY)+
       ",\"cooperative_rows\":8,\"worker_core\":1,\"front_period_ms\":333,\"work_period_ms\":220}";
     const uint32_t centerNow=millis();
-    const bool centerFresh=brown.camera==2 && (lanVisionPort()==2 || activeCamera.load()==2) && rc_visual_center_fresh(&brown.center,centerNow);
+    const bool centerFresh=brown.camera==2 && activeCamera.load()==2 && rc_visual_center_fresh(&brown.center,centerNow);
     report+=",\"visual_center\":{\"working_camera\":2,\"observation_only\":"+(String("true"))+
       ",\"motion_enabled\":"+(String("false"))+
       ",\"coordinate_frame\":\"display_rotate180\",\"center_basis\":\"horizontal_bbox\",\"vertical_visibility_required\":false,\"band_permille\":"+String(RC_VISUAL_CENTER_BAND_PERMILLE)+
@@ -493,7 +493,6 @@ static void cloudStart() {
         (unsigned long)previous_control.stage,(unsigned long)previous_control.cpu,(unsigned long)previous_control.pc);
     readConfig();
     readOtaTrial();
-    (void)brown_vision_start(); // also serve a standalone AP without cloud credentials
     if (!baseUrl.length()) return;
     incoming=xQueueCreate(1,sizeof(Command));snapshotLock=xSemaphoreCreateMutex();
     otaOffers=xQueueCreate(1,sizeof(OtaJob));
@@ -514,6 +513,7 @@ static void cloudStart() {
     do {bootId=esp_random()&0x7fffffffu;} while(!bootId);
     const bool commandsStarted=xTaskCreate(commandTask,"cloud_commands",8192,nullptr,3,nullptr)==pdPASS;
     const bool telemetryStarted=xTaskCreate(pushTask,"cloud_data",8192,nullptr,2,nullptr)==pdPASS;
+    (void)brown_vision_start();
     workersReady=commandsStarted && telemetryStarted;
     authorized=workersReady;
     transportHealthyAt=millis();
@@ -537,7 +537,6 @@ static void cloudTick(uint32_t now) {
         }
     }
     if (!incoming) {
-        brown_vision_select(lanVisionPort());
         if(bootTrial) cloudOtaTick(now);
         return;
     }
@@ -595,7 +594,7 @@ static void cloudTick(uint32_t now) {
         activeCamera.store(0);
         if (!token) cameras_stop();
     }
-    brown_vision_select(localPreview ? lanVisionPort() : activeCamera.load());
+    brown_vision_select(activeCamera.load());
     if (rc_snapshot_due(now,lastSnapshot,waitingArm || awaitingArm,controlChanged,benchTelemetryFast.load())) {
         lastSnapshot=now;
         if(captureSnapshot(controlChanged)) controlChanged=false;

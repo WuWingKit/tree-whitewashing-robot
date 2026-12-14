@@ -7,3 +7,5 @@ p{margin:6px 0 14px}#summary{font-weight:600}#checks div{padding:10px 0;border-t
 [data-result=pass]{color:#126043}[data-result=warn]{color:#934515}
 #photo{width:100%;max-height:310px;object-fit:contain;background:#16231f}small{color:#576c64}
 #photo.inverted{transform:rotate(180deg)}
+
+#photo[data-swap="yes"]{filter:url(#cameraChannelSwap)}

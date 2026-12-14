@@ -12,9 +12,6 @@ static bool cameraDiagSeen=false;
 #pragma push_macro("HTTP_ANY")
 #undef HTTP_ANY
 #include "cameras.h"
-#ifdef TREE_CAMERA_STM32_HUB
-#include "brown_vision.h"
-#endif
 #include <esp_http_server.h>
 #pragma pop_macro("HTTP_ANY")
 #include <lwip/sockets.h>
@@ -39,12 +36,6 @@ static bool lanPreviewActive() {
  return active;
 }
 
-#ifdef TREE_CAMERA_STM32_HUB
-static unsigned lanVisionPort() {
- // Only the work camera needs local vision. The front stream stays raw.
- return lanPreviewActive() && lanPreview.camera==1 ? 2u : 0u;
-}
-#endif
 static bool renewLanPreview(uint32_t key,int camera) {
  const uint32_t now=millis();
  portENTER_CRITICAL(&lanPreviewMux);
@@ -140,17 +131,6 @@ static void sensorRoutes() {
 #ifdef TREE_SENSOR_USB
   cJSON *c=cameras_json();char *text=cJSON_PrintUnformatted(c);
   json+=text?text:"[]";free(text);cJSON_Delete(c);
-#ifdef TREE_CAMERA_STM32_HUB
-  brown_vision_stats_t v{};brown_vision_stats(&v);
-  const uint32_t now=(uint32_t)(esp_timer_get_time()/1000);
-  const bool valid=lanVisionPort()==2 && v.camera==2 && rc_visual_center_fresh(&v.center,now);
-  json+=",\"visual_center\":{\"observation_only\":true,\"fresh\":"+String(valid?"true":"false")+
-   ",\"centered\":"+(valid && rc_visual_centered(&v.center,now)?"true":"false")+
-   ",\"true_center_known\":"+(valid && v.center.exact?"true":"false")+
-   ",\"sample_age_ms\":"+(valid?String(now-v.center.at_ms):String("null"))+
-   ",\"horizontal_error_permille\":"+(valid && v.center.exact?String(v.center.error_permille):String("null"))+
-   ",\"streak\":"+String(valid?v.center.streak:0)+",\"processed\":"+String(v.processed)+"}";
-#endif
 #else
   json+="[]";
 #endif
@@ -182,7 +162,7 @@ static void sensorRoutes() {
    reply(409,"{\"error\":\"局域网首页正在预览，请先停止预览\"}");return;
   }
 #ifdef TREE_CAMERA_STM32_HUB
-  if(homepage && (cloudControlActive() || (server.arg("check")=="1" && (token || mcuArmed || !mcuLive() || mcuEstop)))) {
+  if(homepage && cloudControlActive()) {
    reply(409,"{\"error\":\"云端正在操控，请先退出云端遥控\"}");return;
   }
 #endif
@@ -206,7 +186,12 @@ static void sensorRoutes() {
    portENTER_CRITICAL(&lanPreviewMux);
    lanPreview={key,now,(int)id};
    portEXIT_CRITICAL(&lanPreviewMux);
-   reply(202,String("{\"result\":\"ESP_OK\",\"lease\":")+String(key)+"}");
+#ifdef TREE_CAMERA_STM32_HUB
+   const char *display=",\"rotate_degrees\":180,\"swap_rb\":true}";
+#else
+   const char *display=",\"rotate_degrees\":0,\"swap_rb\":false}";
+#endif
+   reply(202,String("{\"result\":\"ESP_OK\",\"lease\":")+String(key)+display);
    return;
   }
   reply(e==ESP_OK?202:400,String("{\"result\":\"")+esp_err_to_name(e)+"\"}");
@@ -267,7 +252,8 @@ static void sensorsStart() {
  httpd_uri_t image={};image.uri="/camera.jpg";image.method=HTTP_GET;
  image.handler=[](httpd_req_t *r)->esp_err_t {
   sockaddr_storage addr={};socklen_t size=sizeof addr;
-  httpd_resp_set_hdr(r,"Access-Control-Allow-Origin","*");
+  // cameras_jpeg owns CORS on successful/503 image responses. IDF appends
+  // response headers, so adding the same field here breaks browser fetch.
   bool local=false;
   if(getsockname(httpd_req_to_sockfd(r),reinterpret_cast<sockaddr*>(&addr),&size)==0) {
     if(addr.ss_family==AF_INET && size>=sizeof(sockaddr_in)) {
@@ -282,12 +268,16 @@ static void sensorsStart() {
 #endif
   }
   if(!local) {
+    httpd_resp_set_hdr(r,"Access-Control-Allow-Origin","*");
     httpd_resp_set_status(r,"403 Forbidden");return httpd_resp_sendstr(r,"camera on local AP only");
   }
   httpd_resp_set_hdr(r,"X-Camera-Access",addr.ss_family==AF_INET?"ap-v4":"ap-v4-mapped");
   char query[64],id[8],lease[12];
   if(httpd_req_get_url_query_str(r,query,sizeof(query))!=ESP_OK || httpd_query_key_value(query,"id",id,sizeof(id))!=ESP_OK ||
-     (strcmp(id,"0") && strcmp(id,"1"))) return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"invalid camera id");
+     (strcmp(id,"0") && strcmp(id,"1"))) {
+    httpd_resp_set_hdr(r,"Access-Control-Allow-Origin","*");
+    return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"invalid camera id");
+  }
   if(httpd_query_key_value(query,"lease",lease,sizeof lease)==ESP_OK) {
     char *end=nullptr;
     const unsigned long key=strtoul(lease,&end,10);

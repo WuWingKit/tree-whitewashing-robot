@@ -44,6 +44,8 @@ async function select(id){
  const r=await get('/api/camera/select?preview=1&check=1&format=0&id='+id+(lease?'&lease='+lease:''),{});
  if(!Number.isInteger(r?.lease)||r.lease<=0)throw Error('热点预览会话无效');
  lease=r.lease;
+ $('photo').className=r.rotate_degrees===180?'inverted':'';
+ $('photo').dataset.swap=r.swap_rb===true?'yes':'no';
 }
 async function sample(id,title){
  $('summary').textContent='检查'+title+'，等待三张不同的新画面…';
@@ -66,7 +68,7 @@ async function sample(id,title){
     if(age<1300&&!cancel&&!document.hidden){
      ids.add(f.seq);ages.push(age);last=f.seq;
      if(photoUrl)URL.revokeObjectURL(photoUrl);photoUrl=url;
-     $('photo').src=url;$('photo').className=id?'inverted':'';$('photo').hidden=false;
+     $('photo').src=url;if(cloud)$('photo').className=id?'inverted':'';$('photo').hidden=false;
      $('caption').textContent=title+' · 采样快照（非直播） · '+pic.naturalWidth+' × '+pic.naturalHeight;
     }else reason='画面已过期';
    }catch{reason='JPEG 解码失败';failures++}
