@@ -9,12 +9,14 @@ static String visionStatusJSON() {
  brown_vision_stats_t b{};brown_vision_stats(&b);const uint32_t now=millis();
  const bool fresh=b.camera==2 && b.center.seen && b.center.valid && now-b.center.at_ms<RC_VISUAL_CENTER_FRESH_MS;
  const bool exact=fresh && b.center.exact;
+ const bool detected=b.detection_valid && now-b.source_at_ms<RC_VISUAL_CENTER_FRESH_MS;
  String j=String("{\"available\":")+(visionReady?"true":"false")+
   ",\"camera\":"+String(b.camera)+",\"local_camera\":"+String(lanPreviewCamera())+
   ",\"local_preview\":"+(lanPreviewActive()?"true":"false")+
   ",\"profile\":\"" BROWN_PROFILE_ID "\",\"frame\":"+String(b.last_frame)+
   ",\"width\":"+String(b.width)+",\"height\":"+String(b.height)+
   ",\"candidates\":"+String(b.candidates)+",\"ambiguous\":"+(b.ambiguous?"true":"false")+
+  ",\"detected\":"+(detected?"true":"false")+",\"alignment_enabled\":"+(b.camera==2?"true":"false")+
   ",\"fresh\":"+(fresh?"true":"false")+",\"exact\":"+(exact?"true":"false")+
   ",\"coordinate_frame\":\"display_rotate180\",\"center_basis\":\"horizontal_bbox\""+
   ",\"band_permille\":"+String(RC_VISUAL_CENTER_BAND_PERMILLE)+
@@ -30,6 +32,9 @@ static String visionStatusJSON() {
   j+=",\"bbox\":["+String(b.width-box.x-box.w)+","+String(b.height-box.y-box.h)+","+String(box.w)+","+String(box.h)+"]"+
      ",\"center_x\":"+String(b.width-box.x-box.w*.5f,2)+",\"frame_center_x\":"+String(b.width*.5f,2)+
      ",\"error_px\":"+String((2*(int)b.width-2*(int)box.x-(int)box.w-(int)rc_visual_reference_x2(b.width))*.5f,2);
+ } else if(b.camera==1 && detected) {
+  j+=",\"bbox\":["+String(b.width-b.x-b.w)+","+String(b.height-b.y-b.h)+","+String(b.w)+","+String(b.h)+"]"+
+     ",\"center_x\":"+String(b.width-b.x-b.w*.5f,2)+",\"frame_center_x\":null,\"error_px\":null";
  } else j+=",\"bbox\":null,\"center_x\":null,\"frame_center_x\":null,\"error_px\":null";
  return j+"}";
 }

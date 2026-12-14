@@ -89,7 +89,8 @@ extern "C" bool brown_vision_annotate(uint8_t *jpeg,size_t *length,size_t capaci
     if(!jpeg||!length||!*length||*length>capacity||slot>1)return false;
     const uint32_t start=(uint32_t)(esp_timer_get_time()/1000);
     brown_vision_stats_t next{};brown_vision_stats(&next);
-    next.last_at_ms=start;next.last_frame=sequence;next.camera=(uint8_t)(slot+1);
+    next.last_at_ms=start;next.source_at_ms=start-source_age_ms;
+    next.detection_valid=false;next.last_frame=sequence;next.camera=(uint8_t)(slot+1);
     next.candidates=0;next.x=next.y=next.w=next.h=0;
     next.centroid_x_q8=next.centroid_y_q8=0;next.boundary_support=0;
     next.reliable=false;next.ambiguous=false;next.incomplete=0;
@@ -150,6 +151,7 @@ extern "C" bool brown_vision_annotate(uint8_t *jpeg,size_t *length,size_t capaci
             if(found.count && !found.ambiguous)next.annotated++;
         } else {invalidate_center();next.encode_errors++;ok=false;}
     }
+    next.detection_valid=ok && found.count==1u && !found.ambiguous;
     next.process_ms=(uint32_t)(esp_timer_get_time()/1000)-start;record(next);return ok;
 }
 namespace {
@@ -166,7 +168,7 @@ void vision_worker(void *) {
             next.x=next.y=next.w=next.h=0;
             next.image={};next.image_prepared=false;
             next.width=next.height=next.source_width=next.source_height=0;
-            next.last_frame=0;next.last_at_ms=(uint32_t)(esp_timer_get_time()/1000);record(next);
+            next.last_frame=0;next.detection_valid=false;next.source_at_ms=0;next.last_at_ms=(uint32_t)(esp_timer_get_time()/1000);record(next);
             xSemaphoreTake(image_lock,portMAX_DELAY);latest_length=0;xSemaphoreGive(image_lock);
         }
         if(camera) {

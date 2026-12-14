@@ -1,0 +1,58 @@
+{
+  "version": "0.7.57-front-vision",
+  "source_base": "9ffdf58981ad0669ad4f2f6258f7499cd3cb4359",
+  "size": 1309344,
+  "sha256": "e2d166f0df6027367c6d96982a6905af5317d168a15099323dd4403e4031b762",
+  "ota_slot_size": 1310720,
+  "free_bytes": 1376,
+  "profile": "wood-block-shadow-20261214-v2",
+  "shared_detection_profile": true,
+  "front_camera": {
+    "lan": true,
+    "cloud": true,
+    "contour_and_bbox": true,
+    "center_marker": true,
+    "reference_line": false,
+    "alignment": false
+  },
+  "working_camera": {
+    "reference_position": "50% image width",
+    "tolerance": "plus/minus 3% image width",
+    "consecutive_frames": 2
+  },
+  "tests_passed": [
+    "front/work browser status, stale/switch/hidden/multiple target gating",
+    "camera switch and lease browser tests",
+    "manual control browser tests",
+    "slide calibration browser tests",
+    "single tree browser tests",
+    "native brown detector C",
+    "native visual center C",
+    "ESP-IDF compile and partition size",
+    "embedded final recognition script matches source"
+  ],
+  "flashed": true,
+  "server_deployed": false,
+  "stm32_changed": false,
+  "physical_check": "pending operator; publication authorization is not visual acceptance",
+  "date": "2026-12-14",
+  "ota_transport": "cloud",
+  "ota_phase": "confirmed",
+  "boot_changed": true,
+  "stm32": {
+    "updated": false,
+    "online": true,
+    "slot": 2,
+    "generation": 10,
+    "spray_config": 103,
+    "work_percent": 100
+  },
+  "outputs_at_confirmation": {
+    "armed": false,
+    "upper_mask": 0,
+    "actuator_mode": 0,
+    "spray_state": 0
+  },
+  "motion_test": false,
+  "binary_published": false
+}

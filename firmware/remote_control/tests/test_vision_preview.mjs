@@ -16,7 +16,7 @@ for (const id of ["cameraImage", "visionInfo", "visionResult"]) elements.set(id,
 });
 const image = elements.get("cameraImage"), result = elements.get("visionResult");
 image.setAttribute("data-preview-id", "1");
-let state = {available: true, local_preview: true, local_camera: 1, fresh: true,
+let state = {available: true, local_preview: true, local_camera: 1, camera: 2, detected: true, fresh: true,
   exact: true, ambiguous: false, centered: false, streak: 1, required_frames: 2,
   center_x: 80, frame_center_x: 80, reference_x: 80, error_px: 0, band_permille: 30};
 let now = 0, fail = false, poll;
@@ -39,13 +39,28 @@ state.centered = true; state.streak = 2; await poll();
 assert.equal(result.getAttribute("data-aligned"), "true");
 assert.match(result.textContent, /仅提示/);
 assert.match(elements.get("visionInfo").textContent, /±3%/);
-for (const fields of [{fresh: false}, {exact: false}, {ambiguous: true}, {local_camera: 0}]) {
+for (const fields of [{fresh: false}, {exact: false}, {ambiguous: true}, {local_camera: 0}, {camera: 1}]) {
   const previous = {...state}; Object.assign(state, fields); await poll();
   assert.equal(result.getAttribute("data-aligned"), "false"); state = previous;
 }
 image.hidden = true; await poll(); assert.equal(result.getAttribute("data-aligned"), "false");
 image.hidden = false; await poll(); assert.equal(result.getAttribute("data-aligned"), "true");
+// Front detection is observational even if stale alignment fields remain true.
+const workState = {...state};
+image.setAttribute("data-preview-id", "0");
+Object.assign(state, {camera: 1, local_camera: 0, detected: true, centered: true});
+await poll(); assert.equal(result.getAttribute("data-aligned"), "false");
+assert.match(result.textContent, /前相机.*已识别/);
+assert.match(elements.get("visionInfo").textContent, /不显示中线/);
+state.detected = false; await poll(); assert.match(result.textContent, /未找到/);
+state.ambiguous = true; await poll(); assert.match(result.textContent, /多个候选/);
+state.ambiguous = false; state.camera = 2; state.detected = true;
+await poll(); assert.match(result.textContent, /等待所选/);
+image.hidden = true; state.camera = 1; await poll(); assert.match(result.textContent, /等待所选/);
+image.hidden = false;
+state = workState; image.setAttribute("data-preview-id", "1");
+await poll(); assert.equal(result.getAttribute("data-aligned"), "true");
 fail = true; now = 1900; await poll();
 assert.equal(result.getAttribute("data-aligned"), "false"); assert.match(result.textContent, /过期/);
 assert.ok(requests.every(r => r.path === "/api/vision/status" && (!r.options.method || r.options.method === "GET")));
-console.log("PASS vision preview: +/-3%, 2-frame indication, stale/ambiguous/clipped/hidden gating, read-only requests and disabled legacy stop endpoint");
+console.log("PASS vision preview: front detection without alignment, camera-switch/hidden/stale gating, work +/-3% two-frame alignment, read-only requests");

@@ -192,7 +192,7 @@ static void sensorRoutes() {
   esp_err_t e=cameras_select((int)id,(int)format);
   if(homepage && e==ESP_OK) {
 #ifdef TREE_CAMERA_STM32_HUB
-   brown_vision_select(id==1?2u:0u);
+   brown_vision_select((unsigned)id+1u);
 #endif
    if(!key) key=1u+esp_random()%0x7fffffffu;
    const uint32_t now=millis();

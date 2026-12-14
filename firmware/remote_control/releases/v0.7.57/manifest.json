@@ -1,0 +1,18 @@
+{
+  "target": "tree-robot-esp32s3",
+  "version": "0.7.57-front-vision",
+  "size": 1309344,
+  "sha256": "e2d166f0df6027367c6d96982a6905af5317d168a15099323dd4403e4031b762",
+  "file": "app.bin",
+  "base_commit": "9ffdf58981ad0669ad4f2f6258f7499cd3cb4359",
+  "profile": "pcb_v2",
+  "camera_topology": "stm32-hub",
+  "slot_bytes": 1310720,
+  "free_bytes": 1376,
+  "device_flashed": true,
+  "ota_transport": "cloud",
+  "ota_phase": "confirmed",
+  "server_deployed": false,
+  "stm32_changed": false,
+  "binary_distribution": "local-only; installation-specific OTA authentication is embedded"
+}

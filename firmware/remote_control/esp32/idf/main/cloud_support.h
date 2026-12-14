@@ -616,7 +616,7 @@ static void cloudTick(uint32_t now) {
         }
     }
     if (!incoming) {
-        brown_vision_select(lanPreviewActive() && lanPreviewCamera()==1 ? 2u : 0u);
+        brown_vision_select(lanPreviewActive() ? (unsigned)lanPreviewCamera()+1u : 0u);
         if(bootTrial) cloudOtaTick(now);
         return;
     }
@@ -681,7 +681,7 @@ static void cloudTick(uint32_t now) {
         activeCamera.store(0);
         if (!token) cameras_stop();
     }
-    brown_vision_select(localPreview?(lanPreviewCamera()==1?2u:0u):activeCamera.load());
+    brown_vision_select(localPreview?(unsigned)lanPreviewCamera()+1u:activeCamera.load());
     if (rc_snapshot_due(now,lastSnapshot,waitingArm || awaitingArm,controlChanged,benchTelemetryFast.load())) {
         lastSnapshot=now;
         if(captureSnapshot(controlChanged)) controlChanged=false;
