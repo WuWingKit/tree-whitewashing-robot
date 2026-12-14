@@ -2,6 +2,12 @@
 
 ESP32 和 STM32 使用同一套 `pcb_v2` 固件。两台摄像头通过现有 Hub 接 STM32 USB2。ESP32 上的车载热点保留遥控、传感器页和 ESP32 OTA。云端网页由原服务器提供，ESP32 通过 HTTPS 上传 ToF 与选中的一路相机画面，并接收短租约控制指令。
 
+## 0.7.49 候选版的远程操控
+
+[通信改造、验证数据与回退](../reports/communication/control-link.md) · [原链路时间分析](../reports/communication/README.md)
+
+网页、车端可分别协商 WSS。保留原有 HTTPS 兼容接口，局域网继续直接访问热点。部署时在服务虚拟环境更新 requirements.txt，并将 nginx.conf.example 中的 /api/v1/ws/ 单独代理到原服务。仍使用一个 Gunicorn 工作进程和多线程。禁用新传输时将 ROBOT_WSS 设为 0 并在停车后重启服务。不可将线上调用和本地测试混用。
+
 ## 接入 Wi-Fi
 
 ESP32-S3 需要 2.4 GHz 接入点。波特率 115200 的 USB-UART 串口接受以下命令，均以换行结束。

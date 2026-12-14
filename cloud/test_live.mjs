@@ -107,3 +107,58 @@ const frameCount=frameRequests.length;
 await tasks.get(150)();
 assert.equal(frameRequests.length,frameCount);
 console.log('PASS cloud browser: session resume, explicit playback, temporary neutral pause, hold release and vehicle lockout');
+
+// Delay acknowledgements without delaying the outbound key-up or the next heartbeat.
+let wire;
+const packets = [];
+context.location = {host:'example.test'};
+context.WebSocket = class {
+  constructor(url) {
+    assert.equal(url, 'wss://example.test/api/v1/ws/operator');
+    wire=this;
+    this.readyState=1;
+    this.bufferedAmount=0;
+  }
+  send(text) { if (text !== 'ping') packets.push(JSON.parse(text)); }
+  close() { this.readyState=3; this.onclose(); }
+  receive(data) { this.onmessage({data:JSON.stringify(data)}); }
+};
+currentState = {...currentState, ws_available:true, lease_owned:true, vehicle_confirmed:true};
+await tasks.get(260)();
+live.playVideo(true);
+wire.receive({link:'test-link'});
+await tasks.get(150)();
+await live.arm();
+await tasks.get(260)();
+const commandCount=commands.length;
+const ack = (command) => wire.receive({grant:command.grant,seq:command.seq,code:204,stamp:1234});
+ack(packets.at(-1));
+live.controls({...zero,left:60,right:60});
+for(let i=0;i<3;i++){
+  clock+=65;
+  await tasks.get(65)();
+}
+assert.equal(packets.length,5);
+live.controls(zero);
+assert.equal(packets.at(-1).left,0);
+assert.equal(packets.at(-1).stamp,1234);
+assert.equal(commands.length,commandCount);
+assert.equal(live.granted,true);
+ack(packets.at(-1));
+live.controls(zero,undefined,{mode:3,value:1});
+wire.close();
+assert.equal(live.granted,false);
+clock+=3200;
+await tasks.get(1600)();
+wire.receive({link:'second-link'});
+const count=packets.length;
+await tasks.get(65)();
+assert.equal(packets.length,count,'reconnecting never replays a servo command');
+await tasks.get(260)();
+await tasks.get(150)();
+await live.arm();
+assert.equal(packets.at(-1).hold,undefined);
+wire.bufferedAmount=1024;
+await tasks.get(65)();
+assert.equal(live.granted,false);
+console.log('PASS cloud WSS: delayed ACK, immediate release, exclusive transport, reconnect and congestion');

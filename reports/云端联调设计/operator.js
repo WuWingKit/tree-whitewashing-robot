@@ -83,6 +83,16 @@ const robotOperator = (() => {
     const output = Number(duty.value);
     const lock = element('arm-state');
     const cloudState = robotLive?.state;
+    if (robotLive) {
+      const linkStatus = document.getElementById('control-link');
+      if (linkStatus) {
+        const gap = cloudState.input_gap_ms;
+        const reason = robotLive.lockReason;
+        linkStatus.textContent = '网页 ' + robotLive.transport + ' · 车端 ' +
+          (cloudState.device_transport || 'HTTPS').toUpperCase() +
+          (gap != null ? ' · 续约间隔 ' + gap + ' ms' : reason ? ' · 最近锁定 ' + reason : '');
+      }
+    }
     const unavailable = !robotLive ? '' : !robotLive.playingVideo ? '请先点「播放画面」。'
       : cloudState.lease_busy ? '另一个页面或操作员正在操控。'
       : blockMessages[cloudState.control_blocker] || (!cloudState.control_ready ? '正在读取小车状态…'

@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>树木涂白机器人通信可靠性调研</title>
+<style>
+*{box-sizing:border-box}body{background:#f5f6f2;color:#152f31;margin:0;font:16px/1.62 system-ui,"Microsoft YaHei",sans-serif}
+main{width:min(950px,95%);margin:auto;padding:30px 10px}header{border-top:5px solid #155854;padding-top:14px}h1{font-size:clamp(24px,4vw,34px);margin:10px 0}h2{font-size:18px}p{margin:6px 0 16px}small,.note{color:#4b6465;font-size:14px}
+section{margin:20px 0;padding:18px 24px;background:white;border:1px solid #d3ded9;border-radius:8px}
+.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:24px}input{width:100%;accent-color:#145e59;margin:12px 0}output{float:right;font-weight:700}
+button{color:#205954;background:#fff;cursor:pointer;font:inherit;padding:5px 11px;margin:4px 6px 0 0;border:1px solid #aec6c2;border-radius:5px}
+button:hover,button:focus{background:#e7f2ee}.bar{display:flex;height:20px;border-radius:3px;overflow:hidden;background:#eef1f1;margin:6px 0 14px}.bar i{display:block}#left{background:#177565}#interval{background:#365d8c}#wait{background:#96b5d6}
+#verdict{font-weight:750;font-size:24px}.good{color:#146151}.bad{color:#ac3927}.metric{border-top:1px solid #d6e3df;padding:15px 0 0;margin-top:18px}b{font-variant-numeric:tabular-nums}a{color:#155854}
+@media(max-width:590px){main{padding:15px 5px}section{padding:14px} .controls{gap:5px}}
+
+html{scroll-behavior:smooth}main{border-top:5px solid #195f54;margin-top:30px;padding-bottom:60px}
+h2{padding-top:22px;margin-top:36px;font-size:24px;border-top:1px solid #bed0c8}h3{font-size:19px;margin-top:26px}
+a{text-underline-offset:4px}p,li{line-height:1.85}li{margin:9px 0}
+nav{display:flex;flex-wrap:wrap;column-gap:18px;row-gap:6px;margin:20px 0;font-size:15px}
+pre{overflow-x:auto;background:#e6eeeb;padding:20px;font:14px/1.7 Consolas,monospace}
+table{background:white;border-collapse:collapse;width:100%;min-width:630px;font-size:15px}
+td,th{padding:12px 16px;vertical-align:top;text-align:left;border:1px solid #d3dfdc}th{background:#1d514b;color:white}
+td:first-child{min-width:145px;font-weight:600}tr:nth-child(even){background:#f0f6f4}
+.scroll{overflow-x:auto;margin:18px auto}code{overflow-wrap:anywhere}pre code{overflow-wrap:normal}
+@media print{main{width:100%;margin:0}body{font-size:11pt;background:white}td,th{padding:6px;color:black;font-size:10pt}pre{white-space:pre-wrap;font-size:8pt}tr,section{break-inside:avoid}h2,h3{break-after:avoid}button,input,nav{display:none}table{min-width:0}.scroll{overflow:visible}}
+</style></head><body><main><h1 id="_1">树木涂白机器人通信可靠性调研</h1>
+<p>2026-12-14 · 西南大学《智慧农业》项目 · 对照版本 0.7.47-field-check，提交 <code>9fadf25</code>，ESP-IDF 5.4.2</p>
+<p><strong>优先做两个改变。</strong> 现场试验优先走本地直连，并在固定接入点下建立基准。云端遥控优先把小指令从定时 HTTP 拉取改为双向长连接推送，视频继续独立传输。先用一辆车验证 WSS，暂不引入额外的消息中间件。自主作业继续由车上执行，云端主要发任务和接收进度。</p>
+<p>本次是设计评审和离线复现。0.7.47 是本地已编译版本，未确认实车当前运行版本。没有获取到可用于还原某次掉线的连续时序日志。报告中的 80 ms、60 ms 等为演算输入，不代表实车实测值。</p>
+<p><a href="#demo">交互演算</a> · <a href="timing.csv">参数表</a> · <a href="replay.py">复现程序</a> · <a href="../../software/spray_bench/现场测试与驻车验收.md">原现场测试表</a></p>
+<nav><a href="#1">1　为什么看得见车，却控制不了</a>　<a href="#2">2　哪些现成方案可借鉴</a>　<a href="#3">3　建议的正式通信结构</a>　<a href="#4">4　移动网络和热点</a>　<a href="#5">5　最小改动顺序与验收</a></nav><h2 id="1">1　为什么看得见车，却控制不了</h2>
+<p>当前云端路径如下。ESP32 的控制与上传已有不同任务及 HTTP 客户端，指令队列已采用单元素覆盖。应保留这些设计。HTTP 客户端也可以复用连接，并非每次轮询都要重新握手，参见<a href="https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32s3/api-reference/protocols/esp_http_client.html">乐鑫 HTTP 客户端</a>。</p>
+<pre><code class="language-text">浏览器 ── POST 最新输出 ──→ 云端保存有效指令 ←── ESP32 定时 GET
+浏览器 ←── 状态和画面 ──── 云端缓存最新快照 ←── ESP32 在同一上传任务发遥测和 JPEG
+                                                     │ UART
+                                                 STM32 → 车轮和上装
+两台 USB 相机 → Hub → STM32 ── SPI ──→ ESP32 → 本地识别及上传
+</code></pre>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>环节</th>
+<th>读到的配置</th>
+<th>对使用者的影响</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../云端联调设计/live.js#L54">浏览器</a></td>
+<td>控制定时器 65 ms，最多一条请求在途，默认请求超时 800 ms</td>
+<td>一条请求未完成时不能照常发送下一条，松手的零速也可能在等前一条返回。HTTP 报错可直接锁定。</td>
+</tr>
+<tr>
+<td><a href="../../cloud/robot_server.py#L18">服务器</a></td>
+<td>连续运动或上装输出的控制有效期 250 ms，空闲 900 ms，设备状态和轮询各 2.5 s</td>
+<td>即使连接和登录有效，一次更新间隔过长就能让运动授权失效。</td>
+</tr>
+<tr>
+<td><a href="../../firmware/remote_control/esp32/idf/main/cloud_support.h#L342">车端命令任务</a></td>
+<td>运动时完成请求后等 40 ms，空闲等 80 ms。运动回复往返超过 180 ms 或剩余时长不够就丢弃</td>
+<td>放大网页请求超时无法保证运动连续。HTTP 超时 900 ms 也不是运动有效期。</td>
+</tr>
+<tr>
+<td><a href="../../cloud/robot_server.py#L146">视频与锁定</a></td>
+<td>浏览器帧龄 1.3 s 进入暂停，云端 1.5 s 无新帧可撤销授权，浏览器持续 3 s 无新状态或画面也会锁定</td>
+<td>画面中断可能先表现成“控制租约失效”。不要取消远程盲驶保护。</td>
+</tr>
+<tr>
+<td><a href="../../firmware/remote_control/esp32/RemoteControl/RemoteControl.ino#L19">热点</a></td>
+<td>运动 250 ms，空闲 1.5 s，STM32 状态有效期 350 ms，网页控制周期 80 ms</td>
+<td>热点避开了云端轮询，但仍有本地超时。热点可连接只说明 Wi-Fi 已关联。</td>
+</tr>
+<tr>
+<td><a href="../../firmware/remote_control/common/rc_control.c#L21">下位机</a></td>
+<td>遥控车轮与已启用的上装有 300 ms 收包超时</td>
+<td>这是板间最后一道遥控超时，不可据此承诺 300 ms 内物理停稳。</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="11">1.1　最关键的时间预算</h3>
+<p>服务器处理请求时，最新操作指令已经存放 A 毫秒。ESP32 收到响应后保守扣除本次完整 HTTP 往返 R₁。下次请求的往返为 R₂。连续运动时，忽略任务调度、整毫秒截断以及额外重连开销，按目前实现近似为</p>
+<ul>
+<li>收到本次回复后剩余有效期 = 250 − A − R₁</li>
+<li>距下次回复 = 40 + R₂</li>
+<li><strong>余量 = 210 − A − R₁ − R₂</strong>。本次往返还必须 ≤180 ms，且服务器返回的剩余有效期大于本次往返。</li>
+</ul>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: right;">A</th>
+<th style="text-align: right;">R₁</th>
+<th style="text-align: right;">R₂</th>
+<th style="text-align: right;">本次剩余</th>
+<th style="text-align: right;">到下次回复</th>
+<th style="text-align: right;">余量</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">60</td>
+<td style="text-align: right;">30</td>
+<td style="text-align: right;">30</td>
+<td style="text-align: right;">160</td>
+<td style="text-align: right;">70</td>
+<td style="text-align: right;">+90 ms</td>
+</tr>
+<tr>
+<td style="text-align: right;">60</td>
+<td style="text-align: right;">60</td>
+<td style="text-align: right;">60</td>
+<td style="text-align: right;">130</td>
+<td style="text-align: right;">100</td>
+<td style="text-align: right;">+30 ms</td>
+</tr>
+<tr>
+<td style="text-align: right;">60</td>
+<td style="text-align: right;">80</td>
+<td style="text-align: right;">80</td>
+<td style="text-align: right;">110</td>
+<td style="text-align: right;">120</td>
+<td style="text-align: right;">−10 ms</td>
+</tr>
+<tr>
+<td style="text-align: right;">60</td>
+<td style="text-align: right;">60</td>
+<td style="text-align: right;">145</td>
+<td style="text-align: right;">130</td>
+<td style="text-align: right;">185</td>
+<td style="text-align: right;">−55 ms</td>
+</tr>
+</tbody>
+</table></div>
+<p>即使每次都没有超出 180 ms，连续运动仍可能先到期。A=60 ms、两次往返相同的例子中，往返小于 75 ms 才有正余量。这个 75 ms 是特定算例的边界，不能当统一网络标准。A 不包括用户操作到云端收到它的上行延迟。这里评估授权连续性，不能用它计算真实制动距离。</p>
+<div id="demo"><h3>交互演算　·　调节三个参数观察控制空档</h3><p>单位均为毫秒。离线计算，不连接车辆。</p>
+<section><div class="controls">
+<label>云端指令已存放 <output id="aText"></output><input id="a" type="range" min="0" max="240" step="5" value="60"></label>
+<label>本次车云往返 <output id="rText"></output><input id="r" type="range" min="10" max="220" step="5" value="80"></label>
+<label>下次车云往返 <output id="nText"></output><input id="n" type="range" min="10" max="220" step="5" value="80"></label></div>
+<button data-p="30,40,40">网络顺畅</button><button data-p="60,80,80">两次均为 80 ms</button><button data-p="60,60,145">下一次变慢</button><button data-p="10,190,35">超过车端门槛</button>
+</section>
+<section aria-live="polite"><div id="verdict"></div><p id="reason"></p>
+<b id="ttl"></b><div class="bar"><i id="left"></i></div>
+<b id="gap"></b><div class="bar"><i id="wait"></i><i id="interval"></i></div>
+<p class="note">两条横轴均为 0–260 ms。绿色表示收到回复后剩余的控制有效期。浅蓝表示主动等待，深蓝表示下一次请求往返。</p>
+<div class="metric" id="calc"></div></section>
+</div><h3 id="12">1.2　四个离线复现</h3>
+<p>使用当前 Flask 测试客户端和虚拟时钟，无外部 HTTP 和串口访问。运行仓库根目录下的 <code>python reports/communication/replay.py</code>，使用已经安装云端测试依赖的 Python。前三项调用真实服务器逻辑，最后一项把服务器返回值代入车端公式。4 项均通过。</p>
+<ol>
+<li>运动后第 240 ms 仍有授权，第 260 ms 设备在线，旧授权消失，继续提交返回 409，车端再取命令得到零授权。此时即时阻塞原因甚至可能为空。</li>
+<li>空闲时同样等 260 ms 仍有授权，第 910 ms 才观察到失效。可解释一部分“待机没问题，动起来就掉”的症状。</li>
+<li>每 99 ms 更新动作、遥测和设备轮询，单独冻结图像。第 1.51 s 设备仍在线，服务器因 camera_stale 撤销授权。恢复画面没有复活旧指令。</li>
+<li>指令在云端等待 60 ms 后，返回有效期约 190 ms。假设两次车云往返各 100 ms，当前指令剩约 90 ms，下次回复需约 140 ms。</li>
+</ol>
+<p>不能由这四项推断园区丢包率，也不能解释所有上电复位。曾经发现的中断看门狗复位须独立排查。乐鑫对 <a href="https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/system/wdts.html">IWDT 的说明</a>指出，它用于发现中断长时间未能运行。要对照复位原因、回溯和临界区；换传输协议不能修复供电压降。</p>
+<h2 id="2">2　哪些现成方案可借鉴</h2>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>案例与官方出处</th>
+<th>可借鉴的设计</th>
+<th>对本车的取舍</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://docs.espressif.com/projects/esp-protocols/esp_websocket_client/docs/latest/index.html">乐鑫 ESP WebSocket Client</a> 和 <a href="https://nginx.org/en/docs/http/websocket.html">Nginx WebSocket 代理</a></td>
+<td>一条长期双向会话支持下发和收包，可配置 Ping/Pong、重连与 TLS</td>
+<td><strong>单车首选</strong>。网页和车分别出站连接现有域名，服务器仲裁。连接存活检测独立于运动有效期。TCP 遇丢包仍可能排队。</td>
+</tr>
+<tr>
+<td><a href="https://docs.espressif.com/projects/esp-mqtt/en/stable/esp32/">乐鑫 ESP-MQTT</a> 和 <a href="https://cloud.tencent.com/document/product/1778/122627">腾讯云 TDMQ MQTT 版</a></td>
+<td>消息按主题分发。腾讯云支持 MQTT 3.1、3.1.1、5.0。ESP-MQTT 支持异步入队，也会重传未确认的 QoS 1/2 数据</td>
+<td>多车、传感器历史、作业回执适合。单车可以先不采购。速度消息禁用保留、离线补发和旧会话积压。</td>
+</tr>
+<tr>
+<td><a href="https://docs.espressif.com/projects/espressif-esp-drone/en/latest/communication.html">乐鑫 ESP-Drone 通信</a></td>
+<td>局域网用 UDP 承载短控制包和校验</td>
+<td>可参考紧凑包和最新值策略。普通网页没有直接的原始 UDP 接口，需要另做原生端或网关，现阶段不优先。</td>
+</tr>
+<tr>
+<td><a href="https://docs.waveshare.com/UGV-Rover-M2/Advanced/JSON-Sending">Waveshare UGV-Rover-M2</a></td>
+<td>Web 上位机、串口下位机、执行反馈分层</td>
+<td>与本车双板职责可类比。“提交成功”和“机构已执行”分开展示，避免用户因等待而重复点击。</td>
+</tr>
+<tr>
+<td><a href="https://control.ros.org/jazzy/doc/ros2_controllers/diff_drive_controller/doc/userdoc.html">ROS 2 差速控制器</a></td>
+<td>速度指令过期自动停止，使用轮速反馈估算里程</td>
+<td>借鉴车端超时和反馈，不需要把当前系统整体迁移到 ROS。</td>
+</tr>
+<tr>
+<td><a href="https://github.com/espressif/esp-webrtc-solution/blob/main/solutions/local_jpeg_stream/README.md">乐鑫 WebRTC 本地 JPEG 示例</a></td>
+<td>在 ESP32-S3 示例上通过数据通道分片传 JPEG，浏览器接收</td>
+<td>是视频备选原型。官方相机链路和本车的 USB Hub、STM32、SPI 不同，示例性能不能照搬。跨公网还要实测信令、NAT 穿透、必要的中继和内存占用。</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="3">3　建议的正式通信结构</h2>
+<pre><code class="language-text">浏览器 ── WSS 控制、确认 ──→ 腾讯云唯一控制权管理 ←── WSS 主动连接 ── ESP32
+     ←── 状态推送、诊断 ───          ↑                        │
+     ←── 独立视频接口 ─────          └── 独立 JPEG 上传 ────────┤
+本地网页 ── 热点直控，和云端互斥 ─────────────────────────────────┤
+                                                             ↓
+                                                 STM32 本地定时控制
+                                       四轮 PID、限位、环臂、单株状态机
+</code></pre>
+<h3 id="31">3.1　控制如何保持及时</h3>
+<ul>
+<li>浏览器前台且正在操作时每 50–65 ms 给出当前意图，按下、松开和停车立即提交。这个频率是原型试验起点。不要等待上一条业务确认后才允许产生新意图。</li>
+<li>云端检查身份、独占控制权、当前启动号、连接代次、递增序号、设备及所选相机新鲜度。只保留最新速度，停车撤销授权并清空以后可能待发的速度。断线不自动切到另一种控制方式。</li>
+<li>速度包携带 boot_id、session_epoch、grant、seq、deadline、left、right。新连接先进入只读，旧包、重复包、越权包不刷新有效期。重连后必须重新授权、重新按键。禁止服务器在网页不再发新意图时继续生成非零速度。</li>
+<li>推送后不能简单从收包时重新给足 250 ms。用双向时间探测，估计设备与服务端单调时钟差及最坏误差，保守换算有效期。浏览器上行也要防迟到，可用服务端短期挑战号绑定最新输入。时钟不确定度过大时锁定。首轮保留原保护，然后依据实测停车距离评估。</li>
+<li><a href="https://developer.mozilla.org/en-US/docs/Web/API/WebSocket">浏览器 WebSocket</a>没有自动背压。限制发送队列、监视 <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebSocket/bufferedAmount">bufferedAmount</a>。已经进入 TCP 的旧字节不能靠覆盖应用变量撤回；阻塞时停止续权，由车端独立停机。禁止把大块 JPEG 塞进控制连接。</li>
+<li>车端收包只校验和投递，电机、串口、网络、图像各有时间预算。回报最后收到和下位机确认的序号；区分“服务器接受、ESP32 收到、STM32 确认、轮速已下降”。停稳依据四轮反馈和现场验证，不能只看 PWM=0。</li>
+<li>现有 <a href="../../cloud/tree-robot-cloud.service">Gunicorn 配置</a>是单 worker、多线程，状态存在进程内。建议先用独立异步服务做只读 WSS 对照。在正式切换前把授权、过期和仲裁统一到一个所有者，旧 HTTP 控制和 WSS 绝不同时写车。保留 HTTPS 登录、设备身份认证和 OTA。Nginx 显式处理 Upgrade，配置心跳和代理空闲超时。</li>
+</ul>
+<h3 id="32">3.2　遥测、任务与视频分流</h3>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>数据</th>
+<th>原型建议</th>
+<th>丢包与恢复</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>底盘速度、环臂与滑台长按</td>
+<td>小包 WSS，优先级最高，短有效期</td>
+<td>新值覆盖旧值。松手即零，过期车端停止，重连不恢复动作。</td>
+</tr>
+<tr>
+<td>单株喷涂、标定</td>
+<td>一次请求带唯一任务号、当前启动号、模式与期限，设备回报状态</td>
+<td>重复任务号只返回已有结果。确认丢失先查状态，禁止补发第二轮。保留已验证的本地有限行程流程；断网后单周期可能继续，现场必须具备独立停机手段。</td>
+</tr>
+<tr>
+<td>速度、ToF、限位</td>
+<td>变化立即回报，常规仪表先试 2–5 Hz，链路差先压缩普通状态</td>
+<td>带采样时间、序号和有效标记。工作相机居中、驻车与喷涂联锁在车端计算。常规遥测间隔不能替代视觉有效期。</td>
+</tr>
+<tr>
+<td>复位、任务结果、告警</td>
+<td>有限队列，明确确认、去重。引入 MQTT 后可用 QoS 1</td>
+<td>允许重传记录，禁止重放运动。长时间离线只保留有限摘要。</td>
+</tr>
+<tr>
+<td>相机</td>
+<td>按需启动，一次一路。保留独立最新 JPEG 上传，上传队列至多一张待发帧</td>
+<td>控制延迟上升先降帧，再降画质。图像持续过期就停车，诊断通道继续工作。</td>
+</tr>
+<tr>
+<td>固件更新</td>
+<td>保留 HTTPS、校验与回退，维护时互斥</td>
+<td>不和运动或相机压力测试并发。</td>
+</tr>
+</tbody>
+</table></div>
+<p>若后续用 MQTT，设备与代理建议采用 TLS、一车一身份、按主题最小权限。网页继续通过服务器，不发设备密钥。速度采用 QoS 0、retain=false、禁止持久离线会话与离线排队，且必须在接收端检查新鲜度。QoS 1 用在可去重的事件上。<a href="https://docs.aws.amazon.com/iot/latest/developerguide/mqtt.html">AWS IoT 的会话与消息语义</a>可用于理解重连补发，选腾讯云时仍按该产品实测。Wi-Fi 恢复后先重建连接，重连采用<a href="https://docs.aws.amazon.com/wellarchitected/latest/iot-lens/software-and-architecture-optimization.html">带随机扰动的退避</a>，控制通道先于视频恢复。</p>
+<h3 id="33">3.3　图像链路独立排查</h3>
+<p>现有版本已把命令拉取与上行拆开，但遥测和 JPEG 仍共用上传任务与客户端。一次慢 JPEG 请求会推迟下一份遥测，遥测失败也会暂停发图。0.7.47 已做低画质优先、车端来源帧龄、弱网续期和低档无完整帧重选。后续先记录各段时间，再决定是否需要第三条 TLS 连接。</p>
+<ul>
+<li>每帧大小 S KiB、帧率 F 时，纯 JPEG 负载约为 8.192 × S × F kbit/s。假设每帧 20 KiB、4 fps，约 655 kbit/s，未含各层开销。若有效上行只有 1 Mbit/s，单帧仅发送字节就约 164 ms。该数字是算例，不是本车码率。</li>
+<li>比较 STM32 完整帧计数、ESP32 SPI 完整帧计数、处理耗时、云端接收帧号和浏览器解码帧号。计数在哪一段停止，就从该段排查。采集正常而上传慢时不要重启 USB。</li>
+<li>前相机用于发现目标，工作相机用于精定位。目前工作相机目标采样周期 220 ms，居中连续性时限 350 ms，普通遥测目标间隔约 700 ms。网页不一定见到每次有效观测。车端保留连续有效帧数、最后一次可信结果、时间和拒绝原因，历史结果不能给当前运动授权。</li>
+<li>实际构建的最小应用分区 1,310,720 B，镜像 1,290,080 B，余 20,640 B。优先做 WSS 最小构建与链接映射，量内部堆、最大连续块、任务栈水位和峰值 TLS 内存。余量是 Flash，不代表可用 RAM。先验证可回退双分区，再决定新协议和视频栈能否一起上车。</li>
+</ul>
+<h2 id="4">4　移动网络和热点</h2>
+<p>本次构建 sdkconfig 中 11KV、11R 和 HTTPD_WS_SUPPORT 均未开启。固件采用 AP+STA、全信道扫描、按信号排序、自动重连和关闭省电。能在断开后重新搜索同名接入点，无法据此保证移动时无中断。</p>
+<p><a href="https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32s3/api-guides/wifi.html">ESP-IDF 5.4.2 的 S3 Wi-Fi 指南</a>说明 AP+STA 的热点信道需要跟随 STA；当前版本的快速切换支持 WPA2-PSK、空口 FT。园区是开放 SSID，不能假设启用 11r 就能无缝漫游。同一 SSID 不代表同一子网或 IP 保持不变。11k/v 要核对园区设备支持和固件配置，详见<a href="https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32s3/api-reference/kconfig.html">构建选项</a>。</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>模式</th>
+<th>建议用途</th>
+<th>注意事项</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>车载热点直连</td>
+<td>现场优先，网页和车之间不依赖公网</td>
+<td>现在仍可能同时连园区，需另做只开 AP 的对照固件或设置。不能把 AP+STA 当两块独立无线网卡。</td>
+</tr>
+<tr>
+<td>固定 2.4 GHz 专用路由器</td>
+<td>明天优先用来建立基准</td>
+<td>需要事先配置可用 SSID。仅在能稳定完成连接和回退时使用，避免临场改固件。</td>
+</tr>
+<tr>
+<td>随车 4G/5G 路由器，车与手机连其 2.4 GHz</td>
+<td>后续移动展示首选试验方案</td>
+<td>车辆侧接入点保持相对固定。蜂窝公网仍有延迟，热点备用直连继续保留。若用路由器 LAN 直接访问车辆，需要另行处理 STA 接口认证与访问限制。</td>
+</tr>
+<tr>
+<td>现有园区同名 Wi-Fi</td>
+<td>对照漫游和覆盖</td>
+<td>记录 BSSID、信道、RSSI、断开原因、重新获 IP 时刻。只在停车状态测试切换。</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="5">5　最小改动顺序与验收</h2>
+<p><strong>先定位，再替换。</strong> 当前最有价值的小改动是保存首次锁定原因。现有 expire() 可能已经把授权清空，稍后查询时即时阻塞原因又为空。建议每次记录启动号、单调时间、控制代次、最后序号、各段间隔和原因枚举。仅记录授权的不可逆短标识，不写密钥、口令、原始令牌或照片。</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>现场表现</th>
+<th>首先看什么</th>
+<th>下一步</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>网页在线、按方向后锁定</td>
+<td>浏览器两次命令到达间隔、车端命令 RTT、TTL 和拒收计数</td>
+<td>区分 250 ms 租约过期、180 ms 回复丢弃、车端本地截止。</td>
+</tr>
+<tr>
+<td>状态在变、画面不动</td>
+<td>camera_stale、源帧序号、SPI、JPEG 上传耗时及 HTTP 状态</td>
+<td>把 USB 卡流和网络慢分开。</td>
+</tr>
+<tr>
+<td>热点能连、本地页面打不开</td>
+<td>STA 换信道事件、热点网关连通性、本地 HTTP 服务循环最大间隔、内部堆和任务水位</td>
+<td>在无 STA、无视频和视频开启三种条件交叉复现。</td>
+</tr>
+<tr>
+<td>舵机动作时整车离线</td>
+<td>boot_id、复位原因、回溯和板端供电波形</td>
+<td>先分别排查复位、供电、串口与任务阻塞；禁止靠延长租约掩盖。</td>
+</tr>
+<tr>
+<td>画面恢复后仍无法操控</td>
+<td>当前控制所有者、急停、板间确认和授权是否已被撤销</td>
+<td>清晰提示重新启用。自动恢复查看，保持运动锁定。</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>建议试验矩阵</strong></p>
+<ol>
+<li>同一硬件、位置、相机目标和供电，记录版本。先断开车轮与上装动力，仅保留主控和摄像头。现场可直接用<a href="https://robot.qianban.cloud/spray-bench/field.html#check">现有云端自检</a>，自检能截取状态，不是连续性能记录仪。</li>
+<li>依次测试热点直连、固定 AP 云端、园区同名 AP 云端。每组先做无视频只读基线，再单路预览、切换两路、带视频模拟控制。无视频不要绕过遥控联锁；用本地回放或不下发的影子流量。每种先跑 10 分钟并重复 3 次。时间紧先比热点和园区。</li>
+<li>先在测试服务并行记录只读 WSS 与 HTTP 的序号和往返，无真实控制权。另做冻结图像、断开再接、重复消息、旧序号、网页切后台、设备重启，通过后再架空车轮验证。禁止两条链路同时驱动。</li>
+<li>初步验收目标：固定网络下每 10 分钟无复位、无异常失权；车端有效控制到达间隔 P99 &lt;120 ms，最大值和所有超限次数另列；10 次重新接入后旧动作恢复次数为 0；冻结视频时正确停机，且遥测能说明原因。P99 是样本第 99 百分位，不能替代最大值。保护触发与设备离线分开统计。</li>
+<li>运动许可与制动另做低速实测。分别记录松手到车端收零、车端收零到四轮停稳、实际滑行距离。例：50 mm/s 下额外放宽 550 ms 会增加 27.5 mm 的潜在指令保持距离，尚未计入制动。不能为减少弹窗直接把 250 ms 改成 800 ms。</li>
+</ol>
+<p><strong>实施决策</strong>　热点稳定、云端不稳时，先试 WSS。热点和云端都断且启动号改变时，先排查复位。只有跨园区才断时，先做随车路由器对照。上行视频挤压遥测时，先做最新帧限流、短状态包和独立健康观测。后续有多车和多人订阅需求时，再评估 MQTT。单株作业延续车上状态机，将来自动进站也应在车端融合视觉、测距和编码器，云端只发起及监督。</p></main><script>
+const el=id=>document.getElementById(id);
+function evaluate(a,r,n){
+ const ttl=250-a-r,gap=40+n,margin=ttl-gap;
+ const rejected=r>180||ttl<=0;
+ return {ttl:rejected?0:ttl,gap,margin,rejected,
+   title:rejected?'本次回复会被丢弃':margin<0?'可能出现 '+(-margin)+' ms 空档':margin===0?'临界，余量为零':n>180?'下次回复将超过往返门槛':'尚有 '+margin+' ms 余量',
+   detail:rejected?(r>180?'本次往返超过 180 ms。':'剩余有效期已耗尽。')+'旧指令到期后将停止。':
+     margin<=0?'当前指令可能在下一次回复抵达前失效。网页仍有可能显示设备在线。':
+     n>180?'下次回复即使赶到，也可能因往返超时而被丢弃。':'下一次回复有机会赶上，仍需满足其他有效性检查。'};
+}
+function draw(){
+ const [a,r,n]=['a','r','n'].map(id=>{const v=+el(id).value;el(id+'Text').textContent=v+' ms';return v});
+ const m=evaluate(a,r,n);
+ el('verdict').textContent=m.title;el('verdict').className=m.rejected||m.margin<=0||n>180?'bad':'good';
+ el('reason').textContent=m.detail;el('ttl').textContent='本次可用时长　'+m.ttl+' ms';
+ el('gap').textContent='到下次回复　'+m.gap+' ms';
+ for(const [id,v] of [['left',m.ttl],['wait',40],['interval',n]])el(id).style.width=(100*v/260)+'%';
+ el('calc').textContent=m.rejected?'准入条件要求本次往返 ≤ 180 ms，且云端剩余有效期必须大于该次往返耗时。':'余量 = 250 − '+a+' − '+r+' − (40 + '+n+') = '+m.margin+' ms';
+}
+for(const id of ['a','r','n'])el(id).oninput=draw;
+for(const b of document.querySelectorAll('button'))b.onclick=()=>{b.dataset.p.split(',').forEach((v,i)=>el(['a','r','n'][i]).value=v);draw()};
+draw();
+</script></body></html>

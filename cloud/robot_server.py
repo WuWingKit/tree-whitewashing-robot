@@ -1,6 +1,9 @@
 """Single-vehicle dashboard and short-lived command relay, behind HTTPS."""
 
 import os
+import json
+from flask_sock import Sock
+from werkzeug.exceptions import HTTPException
 import hashlib
 import secrets
 import socket
@@ -70,6 +73,7 @@ def create_app(settings=None):
         PERMANENT_SESSION_LIFETIME=1800, SESSION_REFRESH_EACH_REQUEST=False,
     )
     expected_origin = settings['ROBOT_ORIGIN']
+    socket_origin = expected_origin.replace('https://', 'wss://', 1)
     browser_origins = {expected_origin, *settings.get('ROBOT_OPERATOR_ORIGINS', '').split()}
     device_token = settings['ROBOT_DEVICE_TOKEN']
     if len(device_token) < 24 or len(app.secret_key) < 32:
@@ -79,7 +83,13 @@ def create_app(settings=None):
     web = Path(settings.get('ROBOT_WEB_DIR', Path(__file__).resolve().parents[1] / 'reports/云端联调设计'))
     bench_default = web.parent / 'spray_bench' if 'ROBOT_WEB_DIR' in settings else web.parents[1] / 'software/spray_bench'
     bench_web = Path(settings.get('ROBOT_BENCH_WEB_DIR', bench_default))
+    app.config['SOCK_SERVER_OPTIONS'] = dict(max_message_size=1024)
+    sock = Sock(app)
+    ws_enabled = settings.get('ROBOT_WSS', '1') == '1'
     guard = Lock()
+    operator_links = {}
+    device_link = None
+    last_lock = None
     frames, attempts, sessions = {}, {}, {}
     frame_ids = count(1)
     events = deque(maxlen=60)
@@ -143,13 +153,30 @@ def create_app(settings=None):
         if not secrets.compare_digest(supplied.encode(), f'Bearer {device_token}'.encode()):
             abort(401)
 
+    def revoke(reason, now):
+        nonlocal lease, last_lock
+        if not lease:
+            return
+        last_lock = dict(reason=reason, seq=lease['seq'],
+                         input_gap_ms=int(1000 * (now - lease['received'])),
+                         device_gap_ms=int(1000 * (now - last_poll)) if last_poll != float('-inf') else None)
+        record(f"操控已锁定 · {reason} · 序号 {lease['seq']}", 'warn')
+        lease = None
+
     def expire(now):
-        nonlocal lease
-        if lease and (now >= lease['until'] or not control_ready(now) or
-                      telemetry.get('boot_id') != lease['boot_id'] or
-                      (now - telemetry_at <= DEVICE_FRESH and telemetry.get('rejected_grant') == lease['grant'])):
-            lease = None
-            record('操控已锁定', 'warn')
+        if not lease:
+            return
+        reason = control_blocker(now)
+        if telemetry.get('boot_id') != lease['boot_id']:
+            reason = 'device_reboot'
+        elif telemetry.get('rejected_grant') == lease['grant']:
+            reason = 'vehicle_rejected'
+        elif sessions.get(lease['sid'], 0) <= now:
+            reason = 'session_expired'
+        elif not reason and now >= lease['until']:
+            reason = 'input_timeout'
+        if reason:
+            revoke(reason, now)
 
     def job_status(now):
         if not lease or not lease['jog_id']:
@@ -193,7 +220,9 @@ def create_app(settings=None):
 
     def control_details(now):
         return dict(
-            control_blocker=control_blocker(now),
+            control_blocker=control_blocker(now), last_lock=last_lock,
+            device_transport='wss' if device_link else 'https', ws_available=ws_enabled,
+            input_gap_ms=lease['gap'] if lease else None,
             command_age_ms=int((now - last_poll) * 1000) if last_poll != float('-inf') else None,
             telemetry_age_ms=int((now - telemetry_at) * 1000) if telemetry_at != float('-inf') else None,
             local_enable=telemetry.get('local_enable'), stm32_online=telemetry.get('stm32_online'),
@@ -233,6 +262,15 @@ def create_app(settings=None):
 
     @app.before_request
     def check_origin():
+        if request.path.startswith('/api/v1/ws/'):
+            if not ws_enabled:
+                abort(404)
+            if request.path == '/api/v1/ws/device':
+                device()
+            else:
+                if request.headers.get('Origin') not in browser_origins:
+                    abort(403)
+                browser()
         if request.method == 'POST' and not request.path.startswith('/api/v1/device/'):
             if request.headers.get('Origin') not in browser_origins:
                 abort(403)
@@ -242,7 +280,7 @@ def create_app(settings=None):
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['X-Frame-Options'] = 'DENY'
         response.headers['Cache-Control'] = 'no-store'
-        response.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' blob:; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        response.headers['Content-Security-Policy'] = f"default-src 'self'; connect-src 'self' {socket_origin}; img-src 'self' blob:; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         return response
 
     @app.errorhandler(400)
@@ -489,22 +527,27 @@ def create_app(settings=None):
     def arm():
         nonlocal lease
         sid = browser()
+        wire = (obj() if request.data else {}).get('link')
+        if wire is not None and not isinstance(wire, str):
+            abort(400)
         now = time.monotonic()
         with guard:
             expire(now)
+            if wire is not None and operator_links.get(wire) != sid:
+                abort(409, '控制连接已更换，请重新启用')
             if lease or not control_ready(now):
                 abort(409, '请确认车辆在线、实时画面可用，且没有其他操控会话')
             grant = secrets.randbelow(2**31 - 2) + 1
             lease = dict(sid=sid, grant=grant, boot_id=telemetry.get('boot_id'), seq=0, until=now + IDLE_LEASE_SECONDS,
-                         command={}, jog_id=0, job={}, job_until=0)
+                         command={}, jog_id=0, job={}, job_until=0, received=now, gap=0, wire=wire)
             record('操控租约已签发')
-        return jsonify(grant=grant)
+        return jsonify(grant=grant, stamp=int(now * 1000))
 
     @app.post('/api/v1/operator/command')
     def command():
-        sid = browser()
-        data = obj()
-        now = time.monotonic()
+        return accept_command(browser(), obj(), None)
+
+    def accept_command(sid, data, wire):
         def integer(name, lower, upper):
             value = data.get(name)
             if type(value) is not int or not lower <= value <= upper:
@@ -534,9 +577,19 @@ def create_app(settings=None):
             ):
                 abort(400)
         with guard:
+            now = time.monotonic()
             expire(now)
-            if not lease or lease['sid'] != sid or lease['grant'] != data.get('grant') or seq <= lease['seq']:
+            if (not lease or lease['sid'] != sid or lease['wire'] != wire
+                    or lease['grant'] != data.get('grant') or seq <= lease['seq']):
                 abort(409, '操控已锁定，请重新启用')
+            if wire and (job or hold or any(drive.values())):
+                # The sender echoes the last server timestamp, independent of browser clock.
+                stamp = data.get('stamp')
+                if type(stamp) is not int or not 0 <= int(now * 1000) - stamp < 250:
+                    revoke('input_stale', now)
+                    abort(409, '控制数据已过期，已停车锁定')
+                if telemetry.get('armed') is not True or telemetry.get('control_grant') != lease['grant']:
+                    abort(409, '尚未收到本次启用的车端确认')
             if max(abs(drive['left']), abs(drive['right']))>drive_max_duty(now):
                 abort(400, '超过车辆当前的 PWM 上限')
             if hold is not None:
@@ -559,7 +612,8 @@ def create_app(settings=None):
                 lease.update(job={}, jog_id=0, job_until=0)
             will_send_job = job is not None or (now < lease['job_until'] and job_status(now)['phase']=='pending')
             interval = LEASE_SECONDS if any(drive.values()) or will_send_job else IDLE_LEASE_SECONDS
-            lease.update(command=drive, until=now + interval, seq=seq)
+            lease.update(command=drive, until=now + interval, seq=seq,
+                         gap=int((now - lease['received']) * 1000), received=now)
             if job is not None:
                 lease.update(job=dict(mode=mode, value=value), jog_id=seq, job_until=now + 0.80)
             elif any(drive.values()):
@@ -596,7 +650,8 @@ def create_app(settings=None):
                 stage = diag.get('previous_stage') if isinstance(diag, dict) and diag.get('previous_valid') is True else None
                 context = '，上次阶段为' + stages[stage] if type(stage) is int and 0 <= stage < len(stages) else ''
                 record('ESP32 中断看门狗复位' + context + '，操控保持锁定', 'warn')
-            if sample.get('boot_id') != telemetry.get('boot_id') or now - telemetry_at > DEVICE_FRESH:
+            if (sample.get('boot_id') != telemetry.get('boot_id') or now - telemetry_at > DEVICE_FRESH
+                    or sample.get('lan_control') is True):
                 frames.clear()
             telemetry, telemetry_at = sample, now
             expire(now)
@@ -604,26 +659,105 @@ def create_app(settings=None):
 
     @app.get('/api/v1/device/command')
     def poll():
-        nonlocal last_poll
         device()
-        now = time.monotonic()
+        return jsonify(device_payload(None))
+
+    def device_payload(link):
+        nonlocal last_poll
         with guard:
-            last_poll = now
+            now = time.monotonic()
+            if device_link != link:
+                abort(409)
             expire(now)
+            last_poll = now
             offer = bench_offer(now)
-            selected = camera if lease or now - camera_at < 5 else 0
+            local = telemetry.get('lan_control') is True and now - telemetry_at <= DEVICE_FRESH
+            selected = camera if not local and (lease or now - camera_at < 5) else 0
             if not lease:
                 job = ota and now < ota['until'] and ota['phase']=='queued'
                 if job:
-                    return jsonify(grant=0, camera=0, ota=dict(id=ota['id'], size=len(ota['image']), sha256=ota['sha256'], target=ota['target']))
-                return jsonify(grant=0, camera=0 if ota and now < ota['until'] else selected, **offer)
+                    return dict(grant=0, camera=0, ota=dict(id=ota['id'], size=len(ota['image']), sha256=ota['sha256'], target=ota['target']))
+                if (ws_enabled and link is None and request.args.get('ws') == '1'
+                        and not selected and not offer and not (ota and now < ota['until']) and not local):
+                    offer = dict(offer, ws=True)
+                return dict(grant=0, camera=0 if ota and now < ota['until'] else selected, **offer)
             remaining = max(0, int((lease['until'] - now) * 1000))
             job = dict(jog_id=lease['jog_id'], **lease['job']) if (
                 now < lease['job_until'] and job_status(now)['phase']=='pending') else {}
             if job or any(lease['command'].values()):
                 remaining=min(remaining,250)
-            return jsonify(grant=lease['grant'], boot_id=lease['boot_id'], ttl_ms=remaining, camera=selected, seq=lease['seq'],
+            return dict(grant=lease['grant'], boot_id=lease['boot_id'], ttl_ms=remaining, camera=selected, seq=lease['seq'],
                            **lease['command'], **job)
+
+    @sock.route('/api/v1/ws/device')
+    def vehicle_socket(ws):
+        nonlocal device_link, last_poll
+        link = object()
+        with guard:
+            expire(time.monotonic())
+            if (device_link or lease or bench_job or bench_lease or
+                    (ota and time.monotonic() < ota['until']) or
+                    (telemetry.get('lan_control') and time.monotonic() - telemetry_at <= DEVICE_FRESH)):
+                return
+            device_link = link
+        try:
+            while True:
+                raw = ws.receive(timeout=2.5)
+                if raw is None:
+                    break
+                # Strictly solicited samples. No stored, queued or replayed commands.
+                if isinstance(raw, bytes):
+                    raw = raw.decode('ascii')
+                if not raw.isascii() or not raw.isdecimal() or len(raw) > 10:
+                    break
+                ws.send(json.dumps(dict(echo=int(raw), **device_payload(link)), separators=(',', ':')))
+        except (ValueError, OSError, HTTPException):
+            pass
+        finally:
+            with guard:
+                if device_link is link:
+                    revoke('device_disconnected', time.monotonic())
+                    device_link = None
+                    last_poll = float('-inf')
+
+    @sock.route('/api/v1/ws/operator')
+    def operator_socket(ws):
+        sid = browser(False)
+        link = secrets.token_urlsafe(18)
+        with guard:
+            if not sid or len(operator_links) >= 3:
+                return
+            operator_links[link] = sid
+        try:
+            ws.send(json.dumps(dict(link=link)))
+            while True:
+                raw = ws.receive(timeout=5)
+                if not isinstance(raw, str) or not browser(False):
+                    break
+                if raw == 'ping':
+                    ws.send('pong')
+                    continue
+                data = json.loads(raw)
+                if not isinstance(data, dict):
+                    break
+                try:
+                    _, code = accept_command(sid, data, link)
+                    ack = dict(code=code)
+                except HTTPException as exc:
+                    with guard:
+                        reason = (last_lock or {}).get('reason') if not lease else None
+                    ack = dict(code=exc.code, error=exc.description, reason=reason)
+                ack.update(grant=data.get('grant'), seq=data.get('seq'), stamp=int(time.monotonic()*1000))
+                ws.send(json.dumps(ack))
+                if ack['code'] not in (202, 204, 422):
+                    break
+        except (ValueError, RecursionError, OSError):
+            pass
+        finally:
+            with guard:
+                operator_links.pop(link, None)
+                if lease and lease['wire'] == link:
+                    revoke('operator_disconnected', time.monotonic())
 
     @app.get('/api/v1/device/diagnostics')
     def diagnostics():
@@ -720,7 +854,7 @@ def create_app(settings=None):
             abort(400)
         with guard:
             previous = frames.get(port)
-            if (camera == port and time.monotonic() - captured < VIDEO_FRESH
+            if (camera == port and not telemetry.get('lan_control') and time.monotonic() - captured < VIDEO_FRESH
                     and (not previous or captured > previous[0])):
                 frames[port] = (captured, jpeg, next(frame_ids))
         return '', 204

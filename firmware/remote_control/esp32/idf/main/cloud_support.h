@@ -2,11 +2,14 @@
 #include <atomic>
 #include <utility>
 #include "control_recovery.h"
+#include "stream_recovery.h"
 #include "control_trace.h"
 #include <time.h>
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
+#include "esp_transport_ssl.h"
+#include "esp_transport_ws.h"
 #include "nvs.h"
 #include "cJSON.h"
 #include "hotspot_internet.h"
@@ -25,7 +28,7 @@ struct BenchMessage {
 };
 struct Command {
     BenchMessage bench;
-    uint32_t grant, deadline, jogId, stationEpoch;
+    uint32_t grant, deadline, jogId, stationEpoch, wireEpoch;
     int left, right, upper, mode, value, camera, holdMode, holdValue;
     bool stale;
 };
@@ -40,6 +43,9 @@ uint32_t armAckMs=0,armTimeouts=0;
 String scanSsid;
 bool scanPending=false;
 std::atomic<int> activeCamera{0};
+std::atomic<bool> localBusy{false}, usingWs{false};
+std::atomic<unsigned> controlRtt{0}, lateReplies{0}, linkDrops{0}, framePostMs{0};
+std::atomic<uint32_t> wireEpoch{0};
 std::atomic<bool> benchTelemetryFast{false};
 std::atomic<int> lastPollHttp{0},lastTelemetryHttp{0};
 std::atomic<int> lastFrameHttp{0};
@@ -108,6 +114,7 @@ void benchTick(const BenchMessage *message,uint32_t now) {
     if(!authorized || otaLocked || scanPending || !message->key || !message->leaseUntil ||
        !before(now,message->leaseUntil)) return;
     if(message->op==RC_SPRAY_ENTER) {
+        if(lanPreviewActive()) return;
         const SprayReceipt result=sprayCommand(message->op,message->arg,0,0);
         benchReceiptCode=result.code;benchReceiptSeq=result.seq;
         if(result.code==202) {
@@ -209,6 +216,38 @@ bool console(const char *line) {
     Serial.println("Cloud configuration rejected");return true;
 }
 
+// Read the already-produced camera counters in the main loop. Never touch SPI
+// selection for LAN previews, local control, or during motion/maintenance.
+void checkCloudCamera(cJSON *list) {
+    static stream_recovery_t recovery{};
+    static int previous=0;
+    static unsigned frames=0, restarts=0;
+    const int port=activeCamera.load();
+    const int64_t now=esp_timer_get_time()/1000;
+    if(!port || localBusy.load() || lanPreviewActive() || token || applied.grant ||
+       mcuArmed || sprayOwnsControl() || otaLocked || !fresh(millis(),cameraAt,1500)) {
+        previous=0;
+        return;
+    }
+    cJSON *camera=cJSON_GetArrayItem(list,port-1);
+    const auto *count=cJSON_GetObjectItemCaseSensitive(camera,"frames");
+    const auto *quality=cJSON_GetObjectItemCaseSensitive(camera,"selected");
+    if(!cJSON_IsNumber(count) || !cJSON_IsNumber(quality)) return;
+    const bool streaming=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(camera,"hub_detected")) &&
+        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(camera,"streaming")) &&
+        quality->valueint==CAMERA_QUALITY_LOW;
+    const unsigned current=(unsigned)count->valuedouble;
+    if(previous!=port) {
+        previous=port;frames=current;recovery={now,0,0};
+    } else if(streaming && current!=frames) {
+        frames=current;
+        stream_frame(&recovery,now);
+    } else if(stream_retry(&recovery,now,streaming)) {
+        if(cameras_select(port-1,CAMERA_QUALITY_LOW)==ESP_OK) ++restarts;
+    }
+    cJSON_AddNumberToObject(camera,"stream_restarts",restarts);
+}
+
 bool captureSnapshot(bool urgent) {
     String trace;
     for(unsigned i=0;i<previous_control.count;i++) {
@@ -222,7 +261,10 @@ bool captureSnapshot(bool urgent) {
       ",\"previous_valid\":"+(previous_control.magic?"true":"false")+
       ",\"pc\":"+String(previous_control.pc)+",\"cpu\":"+String(previous_control.cpu)+
       ",\"backtrace\":["+trace+"]"+
-      ",\"ack_ms\":"+String(armAckMs)+",\"timeouts\":"+String(armTimeouts)+"}"+
+      ",\"ack_ms\":"+String(armAckMs)+",\"timeouts\":"+String(armTimeouts)+
+      ",\"wss\":"+(usingWs.load()?"true":"false")+
+      ",\"rtt_ms\":"+String(controlRtt.load())+",\"late\":"+String(lateReplies.load())+
+      ",\"disconnects\":"+String(linkDrops.load())+",\"frame_post_ms\":"+String(framePostMs.load())+"}"+
       ",\"spray_owns_control\":"+(sprayOwnsControl() || sprayStopPending?"true":"false")+
       ",\"drive_max_duty\":"+String(driveLimit())+
       ",\"stm32_ota\":"+(stm32IapLive()&&mcuIapConfirmed?"true":"false")+
@@ -251,6 +293,7 @@ bool captureSnapshot(bool urgent) {
       ",\"upper\":"+upperJSON()+",\"actuator_test\":"+testJSON()+
       ",\"tof\":"+sensorRangeJSON()+",\"encoders\":"+wheelStatusJSON()+",\"cameras\":";
     cJSON *list=cameras_json();
+    if(list) checkCloudCamera(list);
     char *encoded=list?cJSON_PrintUnformatted(list):nullptr;
     report+=encoded?encoded:"[]";
     brown_vision_stats_t brown{};brown_vision_stats(&brown);
@@ -340,7 +383,52 @@ int request(esp_http_client_handle_t h,const char *path,const char *mimetype=nul
 
 #include "cloud_ota.h"
 
+bool acceptReply(cJSON *root,uint32_t epoch,uint32_t now,uint32_t elapsed) {
+    takeOtaOffer(cJSON_GetObjectItemCaseSensitive(root,"ota"));
+    Command next{};
+    next.stationEpoch=epoch;
+    next.wireEpoch=wireEpoch.load();
+    next.camera=field(root,"camera",0,0,2);
+    const uint32_t grant=(uint32_t)field(root,"grant",0,0,INT32_MAX);
+    const bool granted=grant && (uint32_t)field(root,"boot_id",0,1,INT32_MAX)==bootId;
+    next.left=field(root,"left",0,-RC_MAX_DUTY,RC_MAX_DUTY);
+    next.right=field(root,"right",0,-RC_MAX_DUTY,RC_MAX_DUTY);
+    next.upper=field(root,"mixer",0,0,1)|field(root,"pump",0,0,1)*2;
+    next.jogId=field(root,"jog_id",0,0,INT32_MAX);
+    next.mode=field(root,"mode",0,0,RC_TEST_SERVO_ONCE);
+    next.value=field(root,"value",0,-1,RC_TEST_SLIDE_MAX_STEPS);
+    next.holdMode=field(root,"hold_mode",0,RC_TEST_SERVO,RC_TEST_SLIDE_HOLD_B);
+    next.holdValue=field(root,"hold_value",0,-1,RC_TEST_SLIDE_MAX_HZ);
+    const auto bench=cJSON_GetObjectItemCaseSensitive(root,"spray");
+    if(bench && elapsed<=450u && (uint32_t)field(bench,"boot_id",0,1,INT32_MAX)==bootId) {
+        const uint32_t lease=(uint32_t)field(bench,"lease_ms",0,0,3000);
+        const uint32_t ttl=(uint32_t)field(bench,"ttl_ms",0,0,1800);
+        next.bench.key=(uint32_t)field(bench,"key",0,0,INT32_MAX);
+        if(lease>elapsed) next.bench.leaseUntil=now+lease-elapsed;
+        const int op=field(bench,"op",-1,0,RC_SPRAY_RESET_SLIDE);
+        if(ttl>elapsed && op>=0 && op!=RC_SPRAY_HOLD_SLIDE && op!=RC_SPRAY_HOLD_SERVO) {
+            next.bench.id=(uint32_t)field(bench,"id",0,0,INT32_MAX);
+            next.bench.op=op;
+            next.bench.arg=field(bench,"arg",0,-3600,3600);
+            next.bench.commandUntil=now+ttl-elapsed;
+        }
+    }
+    const bool moving=next.left || next.right || next.upper || next.jogId || next.holdMode;
+    const unsigned ttl=(unsigned)field(root,"ttl_ms",0,0,moving?250:900);
+    next.stale=granted && (elapsed>(moving?maxRtt:450u) || ttl<=elapsed);
+    if (granted && !next.stale) {
+        next.grant=grant;next.deadline=now+ttl-elapsed;
+    }
+    controlRtt.store(elapsed);
+    if(next.stale) ++lateReplies;
+    xQueueOverwrite(incoming,&next);
+    return granted && moving;
+}
+
+#include "control_socket.h"
+
 void commandTask(void *) {
+    uint32_t tryAfter=0;
     String response;
     esp_http_client_handle_t h=nullptr;
     uint32_t clientEpoch=0;
@@ -361,7 +449,7 @@ void commandTask(void *) {
         if(!h) h=client(&response);
         response="";
         const uint32_t start=millis();
-        const int status=request(h,"/api/v1/device/command");
+        const int status=request(h,"/api/v1/device/command?ws=1");
         if(epoch!=stationEpoch.load()) continue;
         const uint32_t now=millis(), elapsed=now-start;
         cJSON *root=status==200?cJSON_Parse(response.c_str()):nullptr;
@@ -374,42 +462,17 @@ void commandTask(void *) {
             continue;
         }
         reconnectDelay=120;
-        takeOtaOffer(cJSON_GetObjectItemCaseSensitive(root,"ota"));
-        Command next{};
-        next.stationEpoch=epoch;
-        next.camera=field(root,"camera",0,0,2);
-        const uint32_t grant=(uint32_t)field(root,"grant",0,0,INT32_MAX);
-        const bool granted=grant && (uint32_t)field(root,"boot_id",0,1,INT32_MAX)==bootId;
-        next.left=field(root,"left",0,-RC_MAX_DUTY,RC_MAX_DUTY);
-        next.right=field(root,"right",0,-RC_MAX_DUTY,RC_MAX_DUTY);
-        next.upper=field(root,"mixer",0,0,1)|field(root,"pump",0,0,1)*2;
-        next.jogId=field(root,"jog_id",0,0,INT32_MAX);
-        next.mode=field(root,"mode",0,0,RC_TEST_SERVO_ONCE);
-        next.value=field(root,"value",0,-1,RC_TEST_SLIDE_MAX_STEPS);
-        next.holdMode=field(root,"hold_mode",0,RC_TEST_SERVO,RC_TEST_SLIDE_HOLD_B);
-        next.holdValue=field(root,"hold_value",0,-1,RC_TEST_SLIDE_MAX_HZ);
-        const auto bench=cJSON_GetObjectItemCaseSensitive(root,"spray");
-        if(bench && elapsed<=450u && (uint32_t)field(bench,"boot_id",0,1,INT32_MAX)==bootId) {
-            const uint32_t lease=(uint32_t)field(bench,"lease_ms",0,0,3000);
-            const uint32_t ttl=(uint32_t)field(bench,"ttl_ms",0,0,1800);
-            next.bench.key=(uint32_t)field(bench,"key",0,0,INT32_MAX);
-            if(lease>elapsed) next.bench.leaseUntil=now+lease-elapsed;
-            const int op=field(bench,"op",-1,0,RC_SPRAY_RESET_SLIDE);
-            if(ttl>elapsed && op>=0 && op!=RC_SPRAY_HOLD_SLIDE && op!=RC_SPRAY_HOLD_SERVO) {
-                next.bench.id=(uint32_t)field(bench,"id",0,0,INT32_MAX);
-                next.bench.op=op;
-                next.bench.arg=field(bench,"arg",0,-3600,3600);
-                next.bench.commandUntil=now+ttl-elapsed;
-            }
+        const bool upgrade=!localBusy.load() && (!tryAfter || !before(now,tryAfter)) &&
+            cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root,"ws")) && !field(root,"grant",0,0,INT32_MAX);
+        const bool moving=acceptReply(root,epoch,now,elapsed);
+        cJSON_Delete(root);
+        if(upgrade && !activeCamera.load()) {
+            esp_http_client_cleanup(h); h=nullptr;
+            runSocket(epoch);
+            tryAfter=millis()+30000;
+            continue;
         }
-        const bool moving=next.left || next.right || next.upper || next.jogId || next.holdMode;
-        const unsigned ttl=(unsigned)field(root,"ttl_ms",0,0,moving?250:900);
-        next.stale=granted && (elapsed>(moving?maxRtt:450u) || ttl<=elapsed);
-        if (granted && !next.stale) {
-            next.grant=grant;next.deadline=now+ttl-elapsed;
-        }
-        xQueueOverwrite(incoming,&next);cJSON_Delete(root);
-        delay(granted && moving?40:80);
+        delay(localBusy.load()?450:(moving?40:80));
     }
 }
 
@@ -417,6 +480,7 @@ void pushTask(void *) {
     esp_http_client_handle_t h=nullptr;
     auto *jpeg=(uint8_t*)heap_caps_malloc(maxJpeg,MALLOC_CAP_SPIRAM);
     uint32_t lastReport=0,lastFrame=0,clientEpoch=0,sentSequence[2]={};
+    unsigned frameInterval=155;
     const auto resetClient=[&]() {
         if (!h) return;
         esp_http_client_cleanup(h);
@@ -460,7 +524,8 @@ void pushTask(void *) {
         }
         // Give the status upload the first new connection after a transport failure.
         const int port=activeCamera.load();
-        const unsigned frameInterval=lastFrameHttp.load()==204?155:300;
+        // Cap JPEG socket waits and discard superseded frames. Never modify the LAN stream.
+        if(localBusy.load()) { delay(30); continue; }
         if (h && !reporting && !reportUrgent.load() && lastTelemetryHttp.load()==204 && jpeg && port && !fresh(now,lastFrame,frameInterval)) {
             uint32_t id=0,age=0;
             const size_t len=brown_vision_copy(port-1,jpeg,maxJpeg,&id,&age);
@@ -470,7 +535,12 @@ void pushTask(void *) {
                 char ageHeader[16];
                 snprintf(ageHeader,sizeof ageHeader,"%lu",(unsigned long)age);
                 esp_http_client_set_header(h,"X-Source-Age-Ms",ageHeader);
+                esp_http_client_set_timeout_ms(h,400);
                 const int status=request(h,path,"image/jpeg",(const char*)jpeg,len);
+                esp_http_client_set_timeout_ms(h,900);
+                const unsigned spent=millis()-now;
+                framePostMs.store(spent);
+                frameInterval=cloudFrameInterval(frameInterval,spent,controlRtt.load(),status);
                 esp_http_client_delete_header(h,"X-Source-Age-Ms");
                 if(epoch!=stationEpoch.load()) continue;
                 lastFrameHttp.store(status);
@@ -541,16 +611,19 @@ static void cloudTick(uint32_t now) {
         return;
     }
     const uint32_t epoch=stationEpoch.load();
-    if (applied.grant && applied.stationEpoch!=epoch) stopAll();
+    const uint32_t wire=wireEpoch.load();
+    if (applied.grant && (applied.stationEpoch!=epoch || applied.wireEpoch!=wire ||
+                         !before(now,applied.deadline))) stopAll();
     Command next{};
-    const bool gotCommand=xQueueReceive(incoming,&next,0)==pdTRUE && next.stationEpoch==epoch;
+    const bool gotCommand=xQueueReceive(incoming,&next,0)==pdTRUE && next.stationEpoch==epoch && next.wireEpoch==wire;
     benchTick(gotCommand?&next.bench:nullptr,now);
     benchTelemetryFast.store(benchOwned() || (benchReceiptId && fresh(now,benchReceiptAt,2500)));
     const bool localPreview=lanPreviewActive();
-    if(localPreview) activeCamera.store(0);
+    localBusy.store(localPreview || token || (sprayToken && !benchOwned()));
+    if(localBusy.load()) activeCamera.store(0);
     if (gotCommand) {
         cameraAt=now;
-        if (!localPreview && !token && !otaLocked && activeCamera.load()!=next.camera) {
+        if (!localBusy.load() && !otaLocked && activeCamera.load()!=next.camera) {
             activeCamera.store(next.camera);
             /* Use the proven LAN profile to avoid repeated high-mode fallback. The STM32 keeps
                its existing supported-mode fallback; never upscale pixels. */
@@ -602,7 +675,7 @@ static void cloudTick(uint32_t now) {
     cloudOtaTick(now);
     // Retry only the station interface, after both cloud transports have failed
     // continuously. An application HTTP error alone does not warrant a radio reconnect.
-    if (!workersReady || lastPollHttp.load()!=0 || lastTelemetryHttp.load()!=0 || token || sprayToken ||
+    if (!workersReady || lastPollHttp.load()!=0 || lastTelemetryHttp.load()!=0 || localPreview || token || sprayToken ||
         applied.grant || mcuArmed || testBusy() || sprayMaintenanceBlocked() || otaLocked || bootTrial ||
         scanPending || (WiFi.status()==WL_CONNECTED && time(nullptr)<=1700000000)) {
         transportHealthyAt=now;

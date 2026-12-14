@@ -150,12 +150,7 @@ mockedDocument.hidden = false;
 documentListeners.visibilitychange();
 frameAt(hiddenCount, 1).reply({status: 409});
 await settle();
-assert.match(message.textContent, /正在恢复/);
-await advance(400);
-assert.match(pending.at(-1).url, /select.*id=1/);
-pending.at(-1).reply({status:409,data:{error:'另一页面正在预览'}});
-await settle();
-assert.match(message.textContent,/另一页面正在预览/);
+assert.match(message.textContent, /重新选择/);
 assert.equal(pause.disabled, true);
 
 const restarted = front.onclick();

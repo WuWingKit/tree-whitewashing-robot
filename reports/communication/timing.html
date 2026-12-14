@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>一次遥控指令能撑到下一次吗？</title>
+<style>
+*{box-sizing:border-box}body{background:#f5f6f2;color:#152f31;margin:0;font:16px/1.62 system-ui,"Microsoft YaHei",sans-serif}
+main{width:min(950px,95%);margin:auto;padding:30px 10px}header{border-top:5px solid #155854;padding-top:14px}h1{font-size:clamp(24px,4vw,34px);margin:10px 0}h2{font-size:18px}p{margin:6px 0 16px}small,.note{color:#4b6465;font-size:14px}
+section{margin:20px 0;padding:18px 24px;background:white;border:1px solid #d3ded9;border-radius:8px}
+.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:24px}input{width:100%;accent-color:#145e59;margin:12px 0}output{float:right;font-weight:700}
+button{color:#205954;background:#fff;cursor:pointer;font:inherit;padding:5px 11px;margin:4px 6px 0 0;border:1px solid #aec6c2;border-radius:5px}
+button:hover,button:focus{background:#e7f2ee}.bar{display:flex;height:20px;border-radius:3px;overflow:hidden;background:#eef1f1;margin:6px 0 14px}.bar i{display:block}#left{background:#177565}#interval{background:#365d8c}#wait{background:#96b5d6}
+#verdict{font-weight:750;font-size:24px}.good{color:#146151}.bad{color:#ac3927}.metric{border-top:1px solid #d6e3df;padding:15px 0 0;margin-top:18px}b{font-variant-numeric:tabular-nums}a{color:#155854}
+@media(max-width:590px){main{padding:15px 5px}section{padding:14px} .controls{gap:5px}}
+</style></head><body><main>
+<header><small>树木涂白机器人　/　通信调研　/　0.7.47　·　离线演算</small>
+<h1>一次遥控指令能撑到下一次吗？</h1>
+<p>拖动滑块，观察车端当前指令到期前，下一次云端回复能否赶到。以下数据为假设值，页面不会连接实车。</p></header>
+<section><div class="controls">
+<label>云端指令已存放 <output id="aText"></output><input id="a" type="range" min="0" max="240" step="5" value="60"></label>
+<label>本次车云往返 <output id="rText"></output><input id="r" type="range" min="10" max="220" step="5" value="80"></label>
+<label>下次车云往返 <output id="nText"></output><input id="n" type="range" min="10" max="220" step="5" value="80"></label></div>
+<button data-p="30,40,40">网络顺畅</button><button data-p="60,80,80">两次均为 80 ms</button><button data-p="60,60,145">下一次变慢</button><button data-p="10,190,35">超过车端门槛</button>
+</section>
+<section aria-live="polite"><div id="verdict"></div><p id="reason"></p>
+<b id="ttl"></b><div class="bar"><i id="left"></i></div>
+<b id="gap"></b><div class="bar"><i id="wait"></i><i id="interval"></i></div>
+<p class="note">两条横轴均为 0–260 ms。绿色表示收到回复后剩余的控制有效期。浅蓝表示主动等待，深蓝表示下一次请求往返。</p>
+<div class="metric" id="calc"></div></section>
+<h2>为什么会这样？</h2>
+<p>服务器给运动指令 250 ms 有效期。它处理车辆轮询时，指令已经在云端放了一段时间。ESP32 再保守扣除整个请求往返耗时。收到回复后还会等待 40 ms，才发起下一次轮询。</p>
+<p>假设已有有效的运动授权，且网页持续发送。这里单独考察本次回复能否覆盖下次回复抵达前的空档。下一条指令还需单独满足序号、剩余有效期、图像和控制权等条件。任务调度、整数取整和无线重传可能再消耗余量。</p>
+<p><b>改造方向</b>　控制长连接只传最新目标，减少等待。视频和遥测分别限速。断线后恢复观察，保持停车，操作者再次启用后才允许动作。</p>
+<small>本地资料　<a href="timing.csv">60 组假设值</a>　·　<a href="README.md">完整调研</a></small>
+</main><script>
+const el=id=>document.getElementById(id);
+function evaluate(a,r,n){
+ const ttl=250-a-r,gap=40+n,margin=ttl-gap;
+ const rejected=r>180||ttl<=0;
+ return {ttl:rejected?0:ttl,gap,margin,rejected,
+   title:rejected?'本次回复会被丢弃':margin<0?'可能出现 '+(-margin)+' ms 空档':margin===0?'临界，余量为零':n>180?'下次回复将超过往返门槛':'尚有 '+margin+' ms 余量',
+   detail:rejected?(r>180?'本次往返超过 180 ms。':'剩余有效期已耗尽。')+'旧指令到期后将停止。':
+     margin<=0?'当前指令可能在下一次回复抵达前失效。网页仍有可能显示设备在线。':
+     n>180?'下次回复即使赶到，也可能因往返超时而被丢弃。':'下一次回复有机会赶上，仍需满足其他有效性检查。'};
+}
+function draw(){
+ const [a,r,n]=['a','r','n'].map(id=>{const v=+el(id).value;el(id+'Text').textContent=v+' ms';return v});
+ const m=evaluate(a,r,n);
+ el('verdict').textContent=m.title;el('verdict').className=m.rejected||m.margin<=0||n>180?'bad':'good';
+ el('reason').textContent=m.detail;el('ttl').textContent='本次可用时长　'+m.ttl+' ms';
+ el('gap').textContent='到下次回复　'+m.gap+' ms';
+ for(const [id,v] of [['left',m.ttl],['wait',40],['interval',n]])el(id).style.width=(100*v/260)+'%';
+ el('calc').textContent=m.rejected?'准入条件要求本次往返 ≤ 180 ms，且云端剩余有效期必须大于该次往返耗时。':'余量 = 250 − '+a+' − '+r+' − (40 + '+n+') = '+m.margin+' ms';
+}
+for(const id of ['a','r','n'])el(id).oninput=draw;
+for(const b of document.querySelectorAll('button'))b.onclick=()=>{b.dataset.p.split(',').forEach((v,i)=>el(['a','r','n'][i]).value=v);draw()};
+draw();
+</script></body></html>

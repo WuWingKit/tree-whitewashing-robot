@@ -13,6 +13,58 @@ const robotLive = (() => {
   let playingVideo = false;
   let onState = () => {}, onFrame = () => {}, onLock = () => {}, onPause = () => {}, onJob = () => {}, onUnauthorized = () => {};
 
+  // Bind each grant to a single transport. A reconnected socket never resumes motion.
+  let socket, link = '', bound = '', lastAck = 0, serverStamp = 0, retryAfter = 0, ackSeq = 0;
+  const causes = {
+    input_timeout:'网页续约超时', input_stale:'指令过期', vehicle_rejected:'车端拒绝本次授权',
+    device_disconnected:'车端控制连接中断', operator_disconnected:'浏览器控制连接中断',
+    device_reboot:'车端重启', camera_stale:'相机帧过期', lan_control:'局域网正在使用',
+    stm32_offline:'STM32 离线', telemetry_offline:'遥测超时', command_offline:'车端控制通道超时',
+    session_expired:'登录已过期', estop:'急停触发'
+  };
+  function closeLink() {
+    const old = socket;
+    socket = undefined;
+    link = '';
+    if (old) old.close();
+  }
+  function maintainLink() {
+    if (!active || !playingVideo || document.hidden || !state.ws_available ||
+        typeof WebSocket === 'undefined') return;
+    if (socket) {
+      if (!grant && socket.readyState === 1) socket.send('ping');
+      return;
+    }
+    if (grant || performance.now() < retryAfter) return;
+    let current;
+    try { current = new WebSocket('wss://' + location.host + root + '/ws/operator'); }
+    catch { retryAfter = performance.now() + 10000; return; }
+    socket = current;
+    current.onclose = () => {
+      if (socket !== current) return;
+      socket = undefined;
+      link = '';
+      retryAfter = performance.now() + 3000;
+      if (grant && bound) trip('控制连接中断，已锁定。恢复后请重新启用。');
+    };
+    current.onmessage = event => {
+      if (socket !== current || event.data === 'pong') return;
+      let a;
+      try { a = JSON.parse(event.data); } catch { current.close(); return; }
+      if (a.link) { link = a.link; return; }
+      if (!bound || a.grant !== grant || a.seq <= ackSeq || a.seq > seq) return;
+      lastAck = performance.now();
+      ackSeq = a.seq;
+      serverStamp = a.stamp;
+      if (a.code === 202) awaitingJob = {id: a.seq, until: lastAck + 2000};
+      else if (a.code === 422) {
+        hold = undefined;
+        onJob(a.error);
+      } else if (a.code !== 204) trip(causes[a.reason] || a.error || '控制确认异常，请重新启用。');
+    };
+  }
+  setInterval(maintainLink, 1600);
+
   async function request(path, body, timeout = 800) {
     const options = {cache: 'no-store', signal: AbortSignal.timeout(timeout)};
     if (body !== undefined) {
@@ -34,6 +86,7 @@ const robotLive = (() => {
   function stop(notify = true) {
     ++generation;
     grant = seq = 0;
+    bound = '';
     desired = neutral;
     paused = false;
     job = hold = undefined;
@@ -83,10 +136,22 @@ const robotLive = (() => {
         : '浏览器画面更新延迟，已暂停操作。') : '画面和状态已恢复，请重新按下操作键。');
     }
     dirty = false;
-    inFlight = true;
     const stamp = generation;
     const command = {grant, seq: ++seq, ...desired, job, hold, cancel_job: paused};
     job = undefined;
+    if (bound) {
+      // Send key-up immediately even when the previous acknowledgement is in transit.
+      if (!socket || socket.readyState !== 1 || link !== bound || socket.bufferedAmount > 512 ||
+          now - lastAck > 300 || seq - ackSeq > 8) {
+        closeLink();
+        trip('控制通道积压或应答超时，已停车锁定。');
+        return;
+      }
+      try { socket.send(JSON.stringify({...command, stamp:serverStamp})); }
+      catch { closeLink(); trip('控制连接中断，已锁定。'); }
+      return;
+    }
+    inFlight = true;
     try {
       const response = await request('/operator/command', command);
       if (command.job && stamp === generation) {
@@ -123,7 +188,7 @@ const robotLive = (() => {
           const blocker = next.control_blocker;
           trip(blocker === 'camera_stale' ? '服务器已收不到新相机帧，已停车并锁定。'
             : blocker === 'command_offline' || blocker === 'telemetry_offline' ? '车辆与云端通信超时，已停车并锁定。'
-            : '车端已退出操控，已锁定。请重新启用。');
+            : (causes[blocker || next.last_lock?.reason] || '车端已退出操控') + '，已锁定。请重新启用。');
         } else {
           armConfirmed = next.vehicle_confirmed;
           if (awaitingJob && next.jog?.id === awaitingJob.id && next.jog.phase !== 'pending') {
@@ -219,6 +284,8 @@ const robotLive = (() => {
   setInterval(refreshCamera, 1400);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      if (grant) trip('遥控页已离开前台，已停车并锁定。');
+      closeLink();
       ++cameraGeneration;
       clearVideo();
     } else if (active && playingVideo) void refreshCamera().then(updateVideo);
@@ -226,6 +293,8 @@ const robotLive = (() => {
 
   return {
     get state() { return state; },
+    get lockReason() { return causes[state.last_lock?.reason] || state.last_lock?.reason; },
+    get transport() { return (grant ? bound : link) ? 'WSS' : 'HTTPS'; },
     get granted() { return Boolean(grant); },
     get vehicleConfirmed() { return armConfirmed; },
     get paused() { return paused; },
@@ -254,6 +323,7 @@ const robotLive = (() => {
     async logout(notify = true) {
       stop(notify);
       active = false;
+      closeLink();
       state = {};
       lastState = 0;
       currentPort = 0;
@@ -264,7 +334,13 @@ const robotLive = (() => {
     },
     async arm() {
       const stamp = ++generation;
-      const response = await (await request('/operator/arm', {})).json();
+      const wire = link;
+      const response = await (await request('/operator/arm', wire ? {link: wire} : {})).json();
+      if (wire && link !== wire) { stop(); return false; }
+      bound = wire;
+      ackSeq = 0;
+      lastAck = performance.now();
+      serverStamp = response.stamp;
       if (generation !== stamp) { stop(); return false; }
       grant = response.grant;
       seq = 0;
@@ -301,7 +377,13 @@ const robotLive = (() => {
       playingVideo = enabled;
       ++cameraGeneration;
       clearVideo();
-      if (enabled) void refreshCamera().then(updateVideo);
+      if (enabled) {
+        maintainLink();
+        void refreshCamera().then(updateVideo);
+      } else {
+        if (grant) trip('画面已暂停，已锁定。');
+        closeLink();
+      }
     },
     stop,
   };
