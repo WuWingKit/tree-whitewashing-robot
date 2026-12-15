@@ -61,7 +61,24 @@ function enterFor(operation,arg=0) {
   sequence=0;
   queue(op.enter);
 }
+let finished=false;
+const embedded=!cloud && window.parent && window.parent!==window && window.location.hash==="#single" && window.frameElement && window.parent.singleBench;
+if(embedded){
+  window.stopBench=stop;
+  window.canLeaveBench=()=>!token&&!held&&!next&&!pending&&!stopping&&!homing()&&!active();
+  document.querySelectorAll("header p:not([data-hotspot-only]),h1,main>.summary:last-child,#start,#workPercent").forEach(e=>{
+    (e.closest(".row")||e).style.display="none";
+  });
+  el("workRange").nextElementSibling.hidden=true;
+  el("workRange").parentElement.querySelector("h2").textContent="标定记录";
+  el("autoLimits").textContent="一键自动开始标定滑台";
+  el("exit").textContent="完成标定";
+  el("autoLimits").closest("section").querySelector("p.muted").textContent="自动寻限 3600 Hz，回底后下限触发正常。标定时请断开底盘动力，保持本页前台。";
+  const frame=window.frameElement,main=document.querySelector("main");
+  new ResizeObserver(()=>frame.style.height=main.offsetHeight+16+"px").observe(main);
+}
 function render() {
+  if(embedded)embedded(window,status,window.canLeaveBench(),finished);
   renderWheelPID(online ? status.encoders : null);
   const calibration=calibrating();
   const claim=canClaimBench();
@@ -185,6 +202,7 @@ async function poll() {
       tell("STM32 未确认进入台架。请检查急停、驱动和台架状态后重试。");
     } else if(pending && pending.seq===status.ack) {
       const completed=pending;pending=null;
+      if(embedded && completed.operation===op.exit && status.result===1)finished=true;
       if(completed.operation===op.exit || startOp(completed.operation) && status.result===1) token=0;
       if(status.result!==1) {
         afterEnter=null;release();tell(status.reason===8?"标定保存失败，请点击「重试保存」。":"车端拒绝指令，请核对当前状态。");

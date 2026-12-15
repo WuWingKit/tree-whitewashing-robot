@@ -485,7 +485,7 @@ void robot_control_poll(void) {
 #if ROBOT_HAS_UPPER_ACTUATORS
 #ifdef TREE_SINGLE
                 if(tree_active()) {tree_receive(&frame,now);continue;}
-                if(frame.type==RC_SPRAY && (frame.left==RC_TREE_DRY || frame.left==RC_TREE_WET)){
+                if(frame.type==RC_TREE_JOB || (frame.type==RC_SPRAY && (frame.left==RC_TREE_DRY || frame.left==RC_TREE_WET))){
                     if(!control.estop && !control.armed && !control.test_mode && !applied_test &&
                        spray.state==SPRAY_CALIBRATE && (int16_t)(frame.seq-spray.last_command)>0)
                         tree_begin(&frame,now);
@@ -493,8 +493,14 @@ void robot_control_poll(void) {
                 }
 #endif
                 if(frame.type==RC_SPRAY) {
-                    if(!control.estop && !control.armed && !control.test_mode && !applied_test)
+                    if(!control.estop && !control.armed && !control.test_mode && !applied_test){
                         spray_command(&spray,&spray_io,&frame,servo_position,now);
+#ifdef TREE_SINGLE
+                        /* A newly acknowledged bench session supersedes a past job. */
+                        if(frame.left==RC_SPRAY_ENTER && spray.last_command==frame.seq &&
+                           spray.result==RC_SPRAY_OK && !tree_active())tree=(struct tree_session){0};
+#endif
+                    }
                     continue;
                 }
                 if(spray.state!=SPRAY_OFF) {
@@ -604,8 +610,9 @@ void robot_control_poll(void) {
         if(now-last_spray_cal>=170u) {
             frame.type=RC_STATUS_SPRAY_CAL;
             frame.seq=spray.jog_hz;
-            frame.left=(int16_t)(uint16_t)spray.high;
-            frame.right=(int16_t)((uint32_t)spray.high>>16);
+            const int32_t span=(spray.state==SPRAY_OFF || spray.state==SPRAY_FAULT) && spray_slide_saved(&spray)?spray.stored.travel:spray.high;
+            frame.left=(int16_t)(uint16_t)span;
+            frame.right=(int16_t)((uint32_t)span>>16);
             rc_encode(raw,&frame);
             if(uart_send_frame(raw)) last_spray_cal=now;
         }
@@ -616,8 +623,10 @@ void robot_control_poll(void) {
             rc_encode(raw,&frame);if(uart_send_frame(raw)) last_limits=now;
         }
         if(now-last_range>=190u) {
-            const uint32_t end=(uint32_t)spray_work_end(&spray);
-            frame.type=RC_STATUS_SPRAY_RANGE;frame.seq=spray.work_percent?spray.work_percent:100;
+            const bool stored=(spray.state==SPRAY_OFF || spray.state==SPRAY_FAULT) && spray_slide_saved(&spray);
+            const uint8_t percent=stored?spray.stored.work_percent:spray.work_percent;
+            const uint32_t end=stored?(uint32_t)spray.stored.travel*(percent?percent:100u)/100u:(uint32_t)spray_work_end(&spray);
+            frame.type=RC_STATUS_SPRAY_RANGE;frame.seq=percent?percent:100;
             frame.left=(int16_t)(uint16_t)end;frame.right=(int16_t)(end>>16);
             rc_encode(raw,&frame);if(uart_send_frame(raw)) last_range=now;
         }
@@ -666,7 +675,14 @@ void robot_control_poll(void) {
         HAL_GPIO_WritePin(GPIOF,GPIO_PIN_9,control.armed?GPIO_PIN_RESET:GPIO_PIN_SET);
         HAL_GPIO_WritePin(GPIOF,GPIO_PIN_10,(now/500u)&1u?GPIO_PIN_RESET:GPIO_PIN_SET);
 #ifdef TREE_SINGLE
-        static uint32_t last_tree;
+        static uint32_t last_tree,last_profile;
+        if(now-last_profile>=240u) {
+            frame.type=RC_STATUS_TREE_PROFILE;
+            frame.seq=tree_active()?spray.hz:0;
+            frame.left=(int16_t)spray.stored.opened;frame.right=(int16_t)spray.stored.closed;
+            rc_encode(raw,&frame);
+            if(uart_send_frame(raw))last_profile=now;
+        }
         if(now-last_tree>=150u) {
             frame.type=RC_STATUS_TREE;frame.seq=roll_sum;
             frame.left=(int16_t)(tree.phase | (tree.error<<8));frame.right=(int16_t)tree_mm();

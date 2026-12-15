@@ -17,9 +17,13 @@ extern "C" {
  * bit 13 = front approach. RC_TREE_FRAME seq = live link, right = image
  * sequence modulo 65536. Left is the display offset in permille. Add
  * 2000 for front camera. 998/2998 = decoded empty work/front view,
- * -498 = work entering left, 999 = unavailable/ambiguous (both cameras).
+ * -498 = work entering left, 997 = expired observation, 999 = unavailable/ambiguous (both cameras).
  * RC_STATUS_TREE: seq=sum of 4 signed wheel edges modulo 65536, left=phase
  * + 256*fault, right=millimetres for the current leg. No PWM in either. */
+/* Single-tree V2. One CRC-protected start (no separate settings packet).
+ * left=Hz, right=ticks [0:10], fraction index 1..3 [11:12], front [13], wet [14].
+ * PROFILE: seq=active cycle Hz (0 idle), left/right=saved servo endpoints. */
+enum { RC_TREE_JOB=0x23, RC_STATUS_TREE_PROFILE=0x97 };
 enum { RC_DRIVE=1, RC_STOP=2, RC_ARM=3, RC_UPPER=4, RC_ACTUATOR=10, RC_SPRAY=0x20, RC_TREE_FRAME=0x21, RC_MIXER_SET=0x22, RC_STATUS_TREE=0x96,
        RC_STATUS_DISARMED=0x80, RC_STATUS_ARMED=0x81, RC_STATUS_ESTOP=0x82,
        RC_STATUS_UPPER=0x83, RC_STATUS_CAMERA=0x84, RC_STATUS_ACTUATOR=0x85,

@@ -105,6 +105,12 @@ int main(void) {
     setup();command(RC_SPRAY_AUTO_LIMITS,0);assert(b.state==SPRAY_SEEK_LOW);
     finish_homing();assert(b.state==SPRAY_CALIBRATE && b.high==span && b.position==0 && physical==0);
     assert(b.low_set && spray_ready(&b) && written.travel==span && saves==1 && hz==3600 && servos==0);
+    assert(b.release_pulses>0 && b.release_pulses<=256 && limits()==21);
+    const uint16_t release=b.release_pulses;
+    command(RC_SPRAY_EXIT,0);command(RC_SPRAY_ENTER,0);
+    assert(b.release_pulses==release && limits()==21 && !b.low_set);
+    command(RC_SPRAY_MARK_LOW,0);
+    assert(spray_ready(&b));
     assert(written.opened==1600 && written.closed==1200 && !written.up_a);
     command(RC_SPRAY_WORK_PERCENT,50);assert(spray_work_end(&b)==500 && b.high==1000 && written.travel==1000);
     command(RC_SPRAY_WORK_PERCENT,75);assert(spray_work_end(&b)==750 && written.work_percent==75);

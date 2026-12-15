@@ -6,6 +6,7 @@
 
 #define RC_SPRAY_MCU_TIMEOUT_MS 400u
 #define RC_SPRAY_JOG_MAX 256
+#define RC_LIMIT_RELEASE_PULSES 7200
 #define RC_SPRAY_DEFAULT_JOG_HZ 800
 #define RC_SPRAY_MIN_HZ 200
 #define RC_SPRAY_MAX_HZ 7200
@@ -49,6 +50,7 @@ typedef struct {
     uint8_t result, reason, hold_mode;
     uint8_t work_percent;
     int32_t seek_pulses, measured;
+    uint16_t release_pulses, pending_release; /* RAM only, no flash format change */
     uint32_t seek_end;
     bool low_set, up_a, servo_pending, servo_known, wet, pump;
 } spray_bench_t;

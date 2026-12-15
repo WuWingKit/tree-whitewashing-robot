@@ -9,7 +9,6 @@
 #define SPRAY_MIN_SPAN 16
 #define SLIDE_GRACE_MS 250u
 #define LIMIT_SEEK_MS 90000u
-#define LIMIT_RELEASE_PULSES 7200
 
 static uint8_t percent(uint8_t p) {return p?p:100;}
 static bool valid_percent(uint8_t p) {return p==0 || p==50 || p==75 || p==100;}
@@ -147,7 +146,7 @@ static bool calibrate(spray_bench_t *bench, const spray_outputs_t *io,
     case RC_SPRAY_RESET_CAL: /* legacy page's reset now also preserves the fixed claw limits */
     case RC_SPRAY_RESET_SLIDE:
         if(arg) return false;
-        bench->low_set=false;bench->position=bench->high=0;
+        bench->release_pulses=0;bench->low_set=false;bench->position=bench->high=0;
         bench->reason=0;
         return true;
     case RC_SPRAY_WORK_PERCENT: {
@@ -161,7 +160,7 @@ static bool calibrate(spray_bench_t *bench, const spray_outputs_t *io,
     case RC_SPRAY_AUTO_LIMITS:
         if(arg || !io->limits || !io->slide_completed || (limit_flags(io)&3u)==3u) return false;
         bench->up_a=false; /* B=UP, A=DOWN on the fitted NC limit hardware. */
-        bench->low_set=false;bench->position=0;bench->measured=0;bench->seek_pulses=0;
+        bench->pending_release=0;bench->low_set=false;bench->position=0;bench->measured=0;bench->seek_pulses=0;
         bench->seek_end=now+LIMIT_SEEK_MS;bench->reason=0;
         bench->state=SPRAY_SEEK_LOW;
         return true;
@@ -228,7 +227,8 @@ void spray_command(spray_bench_t *bench, const spray_outputs_t *io,
         if(!spray_calibrating(bench)) {
             if((bench->state!=SPRAY_OFF && bench->state!=SPRAY_FAULT) || io->servo_busy()) return;
             const spray_profile_t stored=bench->stored;
-            *bench=(spray_bench_t){.state=SPRAY_CALIBRATE};
+            const uint16_t release=bench->release_pulses;
+            *bench=(spray_bench_t){.state=SPRAY_CALIBRATE,.release_pulses=release};
             bench->stored=stored;
             bench->jog_hz=RC_SPRAY_DEFAULT_JOG_HZ;
             bench->servo=servo;
@@ -293,6 +293,7 @@ static void home_tick(spray_bench_t *b,const spray_outputs_t *io,uint32_t now) {
     if(b->state==SPRAY_SEEK_LOW && (f&RC_LIMIT_LOW_STABLE)) {
         b->position=0;seek_phase(b,SPRAY_RELEASE_LOW,now);
     } else if(b->state==SPRAY_RELEASE_LOW && !(f&(RC_LIMIT_LOW_RAW|RC_LIMIT_LOW_STABLE|RC_LIMIT_DOWN_BLOCKED))) {
+        b->pending_release=(uint16_t)b->seek_pulses;
         seek_phase(b,SPRAY_SEEK_HIGH,now);
     } else if(b->state==SPRAY_SEEK_HIGH && (f&RC_LIMIT_HIGH_STABLE)) {
         if(b->position<SPRAY_MIN_SPAN || b->position>RC_SPRAY_MAX_POSITION) {
@@ -303,10 +304,11 @@ static void home_tick(spray_bench_t *b,const spray_outputs_t *io,uint32_t now) {
         b->position=0;b->high=b->measured;b->low_set=true;
         b->state=SPRAY_CALIBRATE;
         b->result=save_slide_profile(b,io)?RC_SPRAY_OK:RC_SPRAY_REJECTED;
+        if(b->result==RC_SPRAY_OK)b->release_pulses=b->pending_release;
         return;
     }
     const bool up=b->state==SPRAY_RELEASE_LOW || b->state==SPRAY_SEEK_HIGH;
-    const int32_t max=b->state==SPRAY_RELEASE_LOW?LIMIT_RELEASE_PULSES:RC_SPRAY_MAX_POSITION;
+    const int32_t max=b->state==SPRAY_RELEASE_LOW?RC_LIMIT_RELEASE_PULSES:RC_SPRAY_MAX_POSITION;
     if(b->seek_pulses>=max) {spray_stop(b,io,SPRAY_STOP_LIMIT_TIMEOUT);return;}
     if(rc_slide_limits_blocked(f,up)) return; /* wait for contact debounce */
     int32_t count=max-b->seek_pulses;

@@ -21,7 +21,7 @@ async function test(mode) {
  class TestURL extends URL {static createObjectURL(){return 'blob:test'}static revokeObjectURL(){}}
  class Image {naturalWidth=160;naturalHeight=120;async decode(){}}
  const state={state:0,available:true,estop:false,owner:false,tree:[1,0,0,0,80],
-  flags:0,config:2,limits:{available:true,flags:21},encoders:{mode:2,fault_mask:0}};
+  profile:[1,1700,2000,0],high:9000,flags:0,config:2,limits:{available:true,flags:21},encoders:{mode:2,fault_mask:0}};
  let t=0;
  const document={hidden:false,getElementById:get,addEventListener(){}};
  const ctx=vm.createContext({document,window:{addEventListener(){}},localStorage:{},AbortController,AbortSignal,
@@ -46,14 +46,17 @@ async function test(mode) {
     if(mode==='expired')return {ok:false,status:409};
     if(mode==='slow')t+=520;
     value={available:true,local_preview:true,local_camera:front?0:1,camera:front&&mode!=='frontWrong'?1:2,
-     source_age_ms:mode==='stale'?501:80,frame:reads,detected:!(mode==='warm'&&t<5100),
+     source_age_ms:mode==='stale'||(mode==='gap'&&state.owner&&t<2100)?501:80,frame:reads,detected:!(mode==='warm'&&t<5100),
      candidates:mode==='multi'?2:1,ambiguous:mode==='frontMulti',
      center_x:mode==='frontLeft'?54:115,width:160,reference_x:80,exact:mode!=='missing',
      fresh:mode!=='lostAfterEnter'||!state.owner,error_px:mode==='behind'?20:mode==='null'?null:-28};
    }
    if(op===1){Object.assign(state,{owner:true,state:1,result:1,ack:11});value={seq:11,token:789}}
    if(op===23||op===24){
+    assert.equal(options.body.get('pct'),'75');assert.equal(options.body.get('hz'),mode==='dry'?'7200':'3600');
     assert.equal(options.body.get('preview_key'),'14');assert.equal(options.body.get('token'),'789');assert.equal(options.body.get('arg'),mode==='dry'?'6344':front?'8392':'200');
+    if(mode==='staleOnArrival' && calls.filter(x=>x===23).length===1)
+     return {ok:false,status:409,json:async()=>({await_frame:true,error:'等待新识别帧'})};
     if(mode==='noAck')throw TypeError('network');
     Object.assign(state,{state:2,ack:12,result:mode==='reject'?2:1});value={seq:12};
    }
@@ -66,6 +69,20 @@ async function test(mode) {
   }});
  for(const src of scripts)vm.runInContext(src,ctx);
  vm.runInContext(js,ctx);await new Promise(setImmediate);
+ if(mode==='limits'){
+  state.tree=[1,10,12,0,80];state.state=0;state.reason=0;
+  vm.runInContext('show(snapshot)',ctx);
+  assert.match(get('phase').textContent,/上次任务/);
+  assert.match(get('profile').textContent,/下限已触发/);
+  for(const lf of [0,1,17,21,42,63]){
+   state.limits.flags=lf; vm.runInContext('show(snapshot)',ctx);
+   assert.equal(get('start').disabled,lf!==21);
+  }
+  return;
+ }
+ if(mode==='oldBoard'){
+  state.profile=undefined;vm.runInContext('show(snapshot)',ctx);assert(get('start').disabled);return;
+ }
  assert.equal(get('start').disabled,false);
  get('route').value=front?'front':'work';await get('route').onchange();
  if(video){
@@ -78,10 +95,15 @@ async function test(mode) {
    assert.equal(get('cameraImage').hidden,false);
   }
  }
- get('safe').checked=mode!=='unchecked';get('ticks').value='200';get('speed').value=mode==='dry'?'7200':'3600';get('wet').checked=mode==='wet';
+ get('pct').value='75';get('safe').checked=mode!=='unchecked';get('ticks').value='200';get('speed').value=mode==='dry'?'7200':'3600';get('wet').checked=mode==='wet';
+ if(mode==='invalidHz')get('speed').value='7201';
+ if(mode==='invalidPct')get('pct').value='65';
  const click=get('start').onclick;await Promise.all([click(),click()]);
  if(!video)assert.equal(frames.length,0);
  if(video&&mode!=='front409')assert.equal(calls.filter(x=>String(x).includes('/select?')).length,1);
+ if(mode==='gap')assert(t>2100);
+ if(mode==='staleOnArrival'){assert.deepEqual(calls.filter(x=>typeof x==='number'),[1,23,23,2]);return}
+ if(mode==='invalidPct'||mode==='invalidHz'){assert(!calls.includes(1));return}
  if(mode==='warm')assert(t>5000);
  if(mode==='network')assert.equal(reads,3);
  if(mode==='retry')assert(reads>=4);
@@ -103,7 +125,7 @@ async function test(mode) {
  if(mode==='frontSwitch'||mode==='front409')assert(frames.includes(1));
  if(mode!=='unchecked')assert(calls.at(-1).startsWith('/api/camera/stop?'));
 }
-const modes=['dry','wet','missing','behind','unchecked','reject','hidden','front','frontLeft','frontMulti','frontWrong',
+const modes=['limits','oldBoard','invalidPct','invalidHz','gap','staleOnArrival','dry','wet','missing','behind','unchecked','reject','hidden','front','frontLeft','frontMulti','frontWrong',
  'multi','stale','expired','slow','null','warm','network','retry','heartbeat','lostAfterEnter','noAck','preview','frontSwitch','front409'];
 for(const m of modes)try{await test(m)}catch(e){console.error(m);throw e}
 console.log('single-tree UI:',modes.length,'scenarios passed');

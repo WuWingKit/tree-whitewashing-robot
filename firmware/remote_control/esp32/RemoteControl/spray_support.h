@@ -21,6 +21,9 @@ static int32_t sprayWorkEnd=0;
 
 static uint32_t treeAt=0,treeStartAt=0;
 static uint16_t treeFlags=0,treeDistance=0,treeRoll=0;
+static uint32_t profileAt=0;
+static uint16_t savedOpen=0,savedClose=0,jobHz=0;
+static bool profileLive(){return profileAt && millis()-profileAt<900u;}
 static bool treeOwner=false,treeSeen=false;
 #ifdef TREE_CAMERA_STM32_HUB
 static uint32_t treePreview,treeCameraAt;
@@ -29,8 +32,11 @@ static int16_t treeVisual=999;
 /* Camera numbers in vision stats are 1-based. LAN slots are 0-based.
  * A blank decoded image is valid between stations. A stale buffer isn't. */
 static int16_t treeObservation(const brown_vision_stats_t &v,uint32_t now) {
-    if(v.camera!=(treeFront?1:2) || now-v.source_at_ms>=500u ||
-       (int32_t)(v.source_at_ms-treeCameraAt)<0 || !v.width || v.ambiguous)return 999;
+    if(v.camera!=(treeFront?1:2) || (int32_t)(v.source_at_ms-treeCameraAt)<0 ||
+       v.ambiguous)return 999;
+    // Decode gaps are not a decoded empty scene. Stop and await a fresh image.
+    if(!v.frame_valid || now-v.source_at_ms>=RC_VISUAL_CENTER_FRESH_MS)return 997;
+    if(!v.width)return 999;
     if(!v.candidates && v.frame_valid)return treeFront?2998:998;
     if(!v.detection_valid || v.candidates!=1 || (v.incomplete&BROWN_INCOMPLETE_GROWTH))return 999;
     if(treeFront){
@@ -100,7 +106,9 @@ static int32_t sprayCounter(const rc_frame_t &frame) {
     return (int32_t)bits;
 }
 static void spraySnapshot(const rc_frame_t &frame) {
-    if(frame.type==RC_STATUS_TREE) {
+    if(frame.type==RC_STATUS_TREE_PROFILE) {
+        savedOpen=frame.left;savedClose=frame.right;jobHz=frame.seq;profileAt=millis();
+    } else if(frame.type==RC_STATUS_TREE) {
         treeAt=millis();treeSeen=true;treeFlags=(uint16_t)frame.left;
         treeDistance=(uint16_t)frame.right;treeRoll=frame.seq;
     } else if(frame.type==RC_STATUS_SPRAY && (frame.left&RC_SPRAY_STATUS_TAG)) {
@@ -142,6 +150,7 @@ static String sprayJSON() {
       ",\"tree\":["+String(treeSeen && millis()-treeAt<600u?1:0)+","+String(treeFlags&255)+","+
       String(treeFlags>>8)+","+String(treeDistance)+","+String(treeRoll)+"]"+
 #ifdef TREE_CAMERA_STM32_HUB
+      ",\"profile\":["+String(profileLive()?1:0)+","+String(savedOpen)+","+String(savedClose)+","+String(jobHz)+"]"+
       ",\"sight\":["+String(lanPreviewCamera())+","+String(treeOwner?treeVisual:999)+"]"+
       ",\"ranges\":["+String(ranges[0].seen && millis()-ranges[0].at<500 && !ranges[0].status?ranges[0].mm:-1)+","+
       String(ranges[1].seen && millis()-ranges[1].at<500 && !ranges[1].status?ranges[1].mm:-1)+","+
@@ -160,7 +169,7 @@ struct SprayReceipt {
     bool expired;
 };
 
-static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq) {
+static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq,int hz=0,int pct=0) {
     if(op<RC_SPRAY_ENTER || op>RC_TREE_WET ||
        (op==RC_SPRAY_AUTO_LIMITS && (arg || !(sprayConfig&RC_SPRAY_CFG_LIMITS) ||
           !sprayLimitsSeen || millis()-sprayLimitsAt>=700u)) ||
@@ -212,6 +221,8 @@ static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq) {
            (sprayLimits&63)!=21 || !(sprayConfig&RC_SPRAY_CFG_STORED) || sprayHeld ||
            (sprayFlags&(RC_SPRAY_BUSY|RC_SPRAY_PAUSED)) || mcuArmed || mcuLeft || mcuRight || mcuUpperMask)
             return {409,0,"检查下限、标定、PID与作业相机",false};
+        if(hz && (!profileLive() || hz<200 || hz>7200 || (pct!=50 && pct!=75 && pct!=100)))
+            return {409,0,"请核对双板版本、频率与行程",false};
         treeFront=(arg&8192)!=0;treePreview=lanPreviewKey();treeCameraAt=now;treeVisual=999;
         treeOwner=true;treeStartAt=sprayWebAt=now;
 #else
@@ -224,7 +235,9 @@ static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq) {
         sprayHeld=true;
         sprayHoldAt=now;
     }
-    const uint16_t command=sendFrame(RC_SPRAY,(int16_t)op,(int16_t)arg);
+    const bool job=hz && (op==RC_TREE_DRY || op==RC_TREE_WET);
+    const uint16_t command=job?sendFrame(RC_TREE_JOB,hz,(arg&0x27ff)|((pct/25-1)<<11)|(op==RC_TREE_WET?16384:0)):
+        sendFrame(RC_SPRAY,(int16_t)op,(int16_t)arg);
     if(op==RC_SPRAY_EXIT) sprayCancelLease();
     else {sprayWaiting=true;sprayPending=command;sprayPendingOp=(uint8_t)op;}
     return {202,command,nullptr,false};
@@ -250,8 +263,14 @@ static void sprayRequest() {
         const int x2=2*(int)v.width-2*(int)v.x-(int)v.w;
         if(!numberArg("preview_key",1,0x7fffffffL,key) || (uint32_t)key!=lanPreviewKey() ||
            v.camera!=(front?1:2) || !v.frame_valid || !v.detection_valid || v.ambiguous ||
-           v.candidates!=1 || !v.width || now-v.source_at_ms>=RC_VISUAL_CENTER_FRESH_MS ||
-           (v.incomplete&BROWN_INCOMPLETE_GROWTH) ||
+           v.candidates!=1 || !v.width){
+            reply(409,"{\"error\":\"未锁定唯一目标或相机会话已改变\"}");return;
+        }
+        // Only this rejection guarantees that no job has reached sprayCommand.
+        if(now-v.source_at_ms>=RC_VISUAL_CENTER_FRESH_MS){
+            reply(409,"{\"await_frame\":true,\"error\":\"等待新识别帧\"}");return;
+        }
+        if((v.incomplete&BROWN_INCOMPLETE_GROWTH) ||
            (front ? (x2<v.width || x2*5>9*v.width) :
              (!rc_visual_center_fresh(&v.center,now) || !v.center.exact || v.center.sequence!=v.last_frame ||
               (x2-(int)rc_visual_reference_x2(v.width))*500>(int)(v.width*RC_VISUAL_CENTER_BAND_PERMILLE)))){
@@ -259,7 +278,12 @@ static void sprayRequest() {
         }
     }
 #endif
-    const SprayReceipt receipt=sprayCommand(op,arg,owner,seq);
+    long hz=0,pct=0;
+    if((op==RC_TREE_DRY || op==RC_TREE_WET) && (server.hasArg("hz") || server.hasArg("pct")) &&
+       (!numberArg("hz",200,7200,hz) || !numberArg("pct",50,100,pct) || pct%25)){
+        reply(400,"{\"error\":\"频率或行程无效\"}");return;
+    }
+    const SprayReceipt receipt=sprayCommand(op,arg,owner,seq,hz,pct);
     if(receipt.error) {
         reply(receipt.code,String("{\"error\":\"")+receipt.error+"\""+
               (receipt.expired?",\"session_expired\":true":"")+"}");

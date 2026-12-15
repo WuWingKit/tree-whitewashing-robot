@@ -4,7 +4,7 @@
 enum tree_phase { IDLE, OPENING, OBSERVE, CREEP, VERIFY, COATING,
                   DEPART, PASSING, PARKING, COMPLETE, ABORTED, FRONT, SEEK, MEASURE, TRANSFER };
 enum tree_error { T_OK, T_PRECHECK, T_LINK, T_WHEEL, T_RANGE, T_CAMERA, T_MISSED,
-                  T_DEPTH, T_SPRAY, T_TAIL, T_TIMEOUT, T_STOP, T_BASE, T_CORRECTION };
+                  T_DEPTH, T_SPRAY, T_TAIL, T_TIMEOUT, T_STOP, T_BASE, T_CORRECTION, T_FRAME_EXPIRED, T_RETURN_LOW, T_LOW_EARLY, T_START_LOW };
 typedef struct {
     uint16_t seq;
     int16_t mm,status;
@@ -22,6 +22,9 @@ static struct tree_session {
     unsigned frames, ranges, hits;
     int first, previous, shift, origin;
     rc_align_samples_t front_samples;
+    uint32_t gap_at;
+    uint16_t recovery_frame;
+    bool waiting, recovering;
     bool route, acquired;
     bool moving, released, have_frame, stopped, settled;
 } tree;
@@ -42,15 +45,16 @@ static void tree_abort(enum tree_error error,uint32_t now) {
     else if(error==T_LINK)reason=SPRAY_STOP_LINK;
     else if(control.estop)reason=SPRAY_STOP_ESTOP;
     else if(error==T_TIMEOUT)reason=SPRAY_STOP_CYCLE_DEADLINE;
-    else if(error==T_BASE)reason=SPRAY_STOP_LIMIT;
+    else if(error==T_BASE || error==T_RETURN_LOW || error==T_LOW_EARLY || error==T_START_LOW)reason=SPRAY_STOP_LIMIT;
     else if(error==T_SPRAY)reason=SPRAY_STOP_SERVO;
     spray_stop(&spray,&spray_io,reason);
+    spray.work_percent=spray.stored.work_percent;
     tree.phase=ABORTED;tree.error=error;tree.moving=false;
 }
 static void tree_phase_set(enum tree_phase phase,uint32_t now) {
     tree.phase=phase;tree.since=now;tree.checked=tree.frame;
     tree.frames=tree.ranges=0;tree.range_seq=probe[0].seq;
-    tree.settled=false;
+    tree.settled=false;tree.waiting=tree.recovering=false;
 }
 static bool tree_quiet(void) {
     for(unsigned j=0;j<4;j++) if(wheel_cps[j])return false;
@@ -94,22 +98,27 @@ static bool tree_probes(uint32_t now) {
 static bool bottom(uint16_t limits){return (limits&63u)==(RC_LIMIT_LOW_RAW|RC_LIMIT_LOW_STABLE|RC_LIMIT_DOWN_BLOCKED);}
 static bool empty_side(unsigned j) {return probe[j].status==7 || probe[j].mm>=250;}
 static void tree_begin(const rc_frame_t *f,uint32_t now) {
-    /* Bits 0..10 carry encoder ticks/100 mm. Bits 11..12 index the cycle speed.
+    /* Bits 0..10 carry encoder ticks/100 mm. Bits 11..12 index legacy speed or job travel.
        Bit 13 selects the front-camera approach. Older controllers reject it. */
     const uint16_t scale=(uint16_t)f->right&2047u;
-    const int16_t hz=(int16_t)(3600+1200*(((uint16_t)f->right>>11)&3u));
+    const bool custom=f->type==RC_TREE_JOB;
+    const bool wet=custom?((f->right&16384)!=0):f->left==RC_TREE_WET;
+    const unsigned fraction=((uint16_t)f->right>>11)&3u;
+    const int16_t hz=custom?f->left:(int16_t)(3600+1200*(((uint16_t)f->right>>11)&3u));
     spray.last_command=f->seq;spray.result=RC_SPRAY_REJECTED;
     tree.phase=ABORTED;tree.error=T_PRECHECK;
     if(spray.state!=SPRAY_CALIBRATE || now-spray.lease_at>=RC_SPRAY_MCU_TIMEOUT_MS ||
        !spray_saved(&spray) || spray.slide_delta || spray.servo_pending || spray.hold_mode ||
        spray.up_a || !bottom(spray_io.limits()) || !tree_quiet() || wheel_fault ||
-       f->right<0 || f->right>16336 || scale<80 || scale>2000 || !tree_probes(now) || !empty_side(1) || !empty_side(2))return;
+       f->right<0 || (custom?(!fraction || hz<RC_SPRAY_MIN_HZ || hz>RC_SPRAY_MAX_HZ):f->right>16336) || scale<80 || scale>2000 || !tree_probes(now) || !empty_side(1) || !empty_side(2))return;
     spray.position=0;spray.low_set=true;
     if(!spray_ready(&spray))return;
     spray.last_command=(uint16_t)(f->seq-1u);
-    const rc_frame_t run={RC_SPRAY,f->seq,f->left==RC_TREE_WET?RC_SPRAY_AUTO_WET:RC_SPRAY_AUTO_DRY,hz};
+    const rc_frame_t run={RC_SPRAY,f->seq,wet?RC_SPRAY_AUTO_WET:RC_SPRAY_AUTO_DRY,hz};
     spray_command(&spray,&spray_io,&run,servo_position,now);
     if(spray.state!=SPRAY_OPEN_FIRST)return;
+    /* Apply only to this run, after the saved profile was validated. */
+    if(custom)spray.work_percent=(uint8_t)(25u+25u*fraction);
     tree=(struct tree_session){.phase=OPENING,.route=(f->right&8192)!=0,.scale=scale,.seq=f->seq,
              .start=now,.since=now,.link=now,.offset=999};
     spray.cycle_end+=tree.route?105000u:30000u;
@@ -123,6 +132,7 @@ static void tree_receive(const rc_frame_t *f,uint32_t now) {
     tree.link=now;tree.seq=f->seq;
     const bool front=tree.route && (tree.phase==OPENING || tree.phase==FRONT || tree.phase==SEEK);
     int x=f->left;
+    if(x==997){tree.offset=997;return;} /* live link, expired image */
     if(front && x>=1500 && x<=2500)x-=2000;
     else if(front && x==2998)x=998;
     else if(front || (x!=998 && (x < -498 || x>498)))x=999;
@@ -157,7 +167,35 @@ static int tree_diff(void){
     return (int)(sum*50/tree.scale);
 }
 static bool tree_image(uint32_t now){
-    return tree.have_frame && tree.offset!=999 && now-tree.frame_at<500u;
+    return tree.have_frame && tree.offset!=997 && tree.offset!=999 && now-tree.frame_at<500u;
+}
+/* Never drive on stale observations. Do not extend any motion, link or
+ * cycle deadline. On recovery require two distinct post-brake observations. */
+static bool tree_wait_image(uint32_t now){
+    if(tree.offset==999){
+        if(!tree.waiting)return false;
+        tree_abort(T_CAMERA,now);return true;
+    }
+    if(tree.waiting && now-tree.gap_at>=2000u){
+        tree_abort(T_FRAME_EXPIRED,now);return true;
+    }
+    if(!tree_image(now)){
+        if(!tree.waiting){
+            tree_brake(now);tree.gap_at=now;tree.waiting=true;
+        }
+        tree.recovering=false;return true;
+    }
+    if(!tree.waiting)return false;
+    if((tree.phase==FRONT && tree.offset==998) ||
+       (tree.phase==TRANSFER && tree.acquired && (tree.offset==998 || tree.offset==-498))){
+        tree_abort(T_CAMERA,now);return true;
+    }
+    if(!tree_quiet()){tree.recovering=false;return true;}
+    if(!tree.recovering){
+        tree.recovering=true;tree.recovery_frame=tree.frame;return true;
+    }
+    if(tree.recovery_frame==tree.frame)return true;
+    tree.waiting=tree.recovering=false;return false;
 }
 static void tree_ingress(uint32_t now,unsigned d,uint32_t elapsed) {
     const bool echo=!empty_side(1);
@@ -167,6 +205,7 @@ static void tree_ingress(uint32_t now,unsigned d,uint32_t elapsed) {
             tree_brake(now);
             if(tree.phase!=SEEK){tree_abort(T_MISSED,now);return;}
             tree_phase_set(MEASURE,now);tree.range_seq=probe[1].seq;
+            /* Front/work cameras use independent frames[slot] counters. */
             tree.have_frame=false;tree.offset=999;return;
         }
         if(!tree_image(now) || (tree.phase==FRONT && tree.offset==998)){
@@ -190,7 +229,7 @@ static void tree_ingress(uint32_t now,unsigned d,uint32_t elapsed) {
         tree_move(now,tree.phase==FRONT?32:18,0);return;
     }
     if(tree.phase==MEASURE){
-        if(elapsed>5500u){tree_abort(tree_image(now)?T_RANGE:T_CAMERA,now);return;}
+        if(elapsed>5500u){tree_abort(tree_image(now)?T_RANGE:(tree.offset==999?T_CAMERA:T_FRAME_EXPIRED),now);return;}
         if(!tree_quiet() || elapsed<350u){
             tree.front_samples.count=0;tree.range_seq=probe[1].seq;
             if(elapsed>1200u)tree_abort(T_WHEEL,now);
@@ -268,8 +307,17 @@ static void tree_tick(uint32_t now) {
        (spray.servo!=spray.opened || servo_last_sent!=spray.opened || spray.pump)){
         tree_abort(T_SPRAY,now);return;
     }
-    if((tree.phase<=VERIFY || ingress) && (!bottom(flags) || (!ingress && !empty_side(1)) || !empty_side(2) ||
+    if((tree.phase<=VERIFY || ingress || (tree.phase==COATING && spray.state==SPRAY_CLOSE)) && !bottom(flags)){
+        tree_abort(T_START_LOW,now);return;
+    }
+    if((tree.phase<=VERIFY || ingress) && ((!ingress && !empty_side(1)) || !empty_side(2) ||
        (!probe[0].status && probe[0].mm<114))){tree_abort(T_DEPTH,now);return;}
+    if(((tree.phase==FRONT || tree.phase==SEEK) && empty_side(1)) || tree.phase==TRANSFER){
+        if(tree.phase==TRANSFER && !empty_side(1) && (probe[1].mm<165 || probe[1].mm>225)){
+            tree_abort(T_DEPTH,now);return;
+        }
+        if(tree_wait_image(now))return;
+    }
     if(ingress){tree_ingress(now,d,elapsed);return;}
     if(tree.phase<=VERIFY && (now-tree.start>(tree.route?100000u:25000u) || d>tree.station+85u)){tree_abort(T_TIMEOUT,now);return;}
     if(tree.phase==OPENING) {
@@ -278,10 +326,15 @@ static void tree_tick(uint32_t now) {
         return;
     }
     if(tree.phase<=VERIFY) {
+        const bool stale=tree.offset==997 || (tree.have_frame && tree.offset!=999 && !tree_image(now));
+        if(tree.phase==CREEP && stale){
+            /* Recompute remaining travel from standstill, never repeat a step. */
+            tree_brake(now);tree_phase_set(OBSERVE,now);return;
+        }
         const bool seen=tree_image(now) && tree.offset!=998 && tree.offset!=-498;
         const unsigned err=(unsigned)(tree.offset<0?-tree.offset:tree.offset);
         if(!seen){
-            if(tree.moving || elapsed>2500u){tree_abort(T_CAMERA,now);return;}
+            if(tree.moving || elapsed>2500u){tree_abort(stale?T_FRAME_EXPIRED:T_CAMERA,now);return;}
             tree.frames=tree.ranges=0;return;
         }
         if(tree.phase==CREEP){
@@ -320,7 +373,7 @@ static void tree_tick(uint32_t now) {
             if(probe[0].status || probe[0].mm<114 || probe[0].mm>123)tree.ranges=0;
             else tree.ranges++;
         }
-        if(tree.frames>=2 && tree.ranges>=3 && !probe[0].status && probe[0].mm<=123){
+        if(tree.frames>=2 && tree.ranges>=3 && !probe[0].status && probe[0].mm>=114 && probe[0].mm<=123){
             tree_phase_set(COATING,now);
             spray_tick(&spray,&spray_io,false,now);
         }
@@ -332,11 +385,29 @@ static void tree_tick(uint32_t now) {
         tree_abort(T_SPRAY,now);return;
     }
     if(tree.phase==COATING && (spray.state==SPRAY_CLOSE || spray.state==SPRAY_ASCEND) &&
-       ((spray.state==SPRAY_CLOSE && !bottom(flags)) || probe[0].status || probe[0].mm<114 || probe[0].mm>123)){tree_abort(T_DEPTH,now);return;}
-    if(!(flags&RC_LIMIT_LOW_RAW))tree.released=true;
-    if((spray.position>512 && !tree.released) || (tree.released && (flags&RC_LIMIT_LOW_RAW) && spray.position>128)){tree_abort(T_BASE,now);return;}
+       (probe[0].status || probe[0].mm<114 || probe[0].mm>123)){tree_abort(T_DEPTH,now);return;}
+    /* A seated NC contact is expected through closure and initial lift.
+     * Use this boot's successful homing measurement plus one burst. */
+    if(spray.state==SPRAY_ASCEND){
+        if(spray.position>0 && !(flags&(RC_LIMIT_LOW_RAW|RC_LIMIT_LOW_STABLE|RC_LIMIT_DOWN_BLOCKED)))
+            tree.released=true;
+        int32_t budget=(int32_t)spray.release_pulses+128;
+        if(budget<512)budget=512;
+        if(budget>RC_LIMIT_RELEASE_PULSES)budget=RC_LIMIT_RELEASE_PULSES;
+        if(!tree.released && spray.position>=budget){tree_abort(T_BASE,now);return;}
+    }
+    if(spray.state==SPRAY_OPEN_TOP && !tree.released){tree_abort(T_BASE,now);return;}
+    if(tree.released && (flags&RC_LIMIT_LOW_RAW) &&
+       (spray.state==SPRAY_ASCEND || spray.state==SPRAY_OPEN_TOP)){
+        tree_abort(T_LOW_EARLY,now);return;
+    }
+    /* On descent let spray_tick count the interrupted burst BEFORE applying
+     * its +/-128 pulse end-contact tolerance. Never issue an extra down step. */
+    const bool returning=spray.state==SPRAY_RETURN;
     spray_tick(&spray,&spray_io,false,now);
-    if(spray.state==SPRAY_FAULT){tree_abort(T_SPRAY,now);return;}
+    if(spray.state==SPRAY_FAULT){
+        tree_abort(returning && spray.reason==SPRAY_STOP_LIMIT?T_LOW_EARLY:T_SPRAY,now);return;
+    }
     if(tree.phase==COATING) {
         if(spray.state!=SPRAY_RETURN)return;
         if(!tree.released || spray.servo_pending || spray.servo!=spray.opened || servo_last_sent!=spray.opened || spray.pump){
@@ -350,7 +421,7 @@ static void tree_tick(uint32_t now) {
     }
     if(spray.state==SPRAY_DONE && !tree.done_at)tree.done_at=now;
     if(spray.state==SPRAY_DONE && !bottom(flags) && now-tree.done_at>300u){
-        tree_abort(T_BASE,now);return;
+        tree_abort(T_RETURN_LOW,now);return;
     }
     if(!empty_side(1)){tree_abort(T_RANGE,now);return;}
     if(tree.phase==PARKING) {
@@ -361,7 +432,7 @@ static void tree_tick(uint32_t now) {
         }
         if(!tree.stopped){tree.stopped=true;tree.zero=now;}
         if(spray.state==SPRAY_DONE && bottom(flags) && now-tree.zero>=400u){
-            tree_phase_set(COMPLETE,now);spray.state=SPRAY_OFF;
+            spray.work_percent=spray.stored.work_percent;tree_phase_set(COMPLETE,now);spray.state=SPRAY_OFF;
         }
         return;
     }
