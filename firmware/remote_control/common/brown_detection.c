@@ -4,7 +4,18 @@
 #ifdef ESP_PLATFORM
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#define BROWN_YIELD() vTaskDelay(pdMS_TO_TICKS(1))
+/* The ESP has one vision worker. A fixed sleep per row block adds hundreds
+ * of ticks at QVGA. Keep the same preemption points, but budget by elapsed
+ * time instead of image size. Higher priority tasks can still preempt us. */
+static void brown_yield(void) {
+    static TickType_t last;
+    const TickType_t now=xTaskGetTickCount();
+    if((TickType_t)(now-last)>=pdMS_TO_TICKS(5)) {
+        vTaskDelay(1);
+        last=xTaskGetTickCount();
+    }
+}
+#define BROWN_YIELD() brown_yield()
 #else
 #define BROWN_YIELD() ((void)0)
 #endif

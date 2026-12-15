@@ -6,6 +6,7 @@ Run from an exported ESP-IDF terminal; no boards are accessed.
 """
 from pathlib import Path
 import argparse
+import gzip
 import os
 import json
 import hashlib
@@ -82,7 +83,7 @@ def main():
     page = page.replace('本页用于摄像头和 ToF 联调。', '遥控请在原主页操作。本页用于摄像头和 ToF 联调。')
     if args.profile=='pcb_v2' and args.camera_topology=='stm32-hub':
         page = page.replace('<h2>测距 · 毫米</h2>', '<h2>测距 · 毫米</h2><p><a href="/tree-align/">ToF 纠偏预判</a></p>')
-    (args.work / 'main/index.html').write_text(page, encoding='utf-8')
+    (args.work / 'main/index.html.gz').write_bytes(gzip.compress(page.encode('utf-8'), mtime=0))
     uvc_component = args.work / 'components_local' / 'usb_host_uvc'
     prepare_uvc(args.uvc, uvc_component)
     env = os.environ.copy()

@@ -6,12 +6,16 @@
   const image = document.getElementById("cameraImage");
   const placeholder = document.getElementById("cameraPlaceholder");
   const message = document.getElementById("cameraMessage");
+  // The single-tree page follows firmware handoffs. Only the home page
+  // owns camera buttons; both pages share one decode and expiry loop.
+  const video = document.getElementById("video");
+  const enabled = () => !video || video.checked;
   const names = ["前相机", "作业相机"];
   const frameUrl = new URL("/camera.jpg", location.href);
   frameUrl.port = "81";
   let selected = -1;
   let lease = null;
-  let changing = false;
+  let changing = false, showing = false;
   let generation = 0;
   let sequence = null;
   let picture = null;
@@ -23,6 +27,7 @@
   function controls() {
     image.setAttribute("data-preview-id", String(selected));
     image.setAttribute("data-preview-lease", lease === null ? "" : String(lease));
+    if (!front) return;
     front.disabled = work.disabled = changing;
     pause.disabled = changing || selected < 0;
     front.setAttribute("aria-pressed", String(selected === 0));
@@ -48,7 +53,7 @@
   }
 
   async function pick(id) {
-    if (changing || selected === id) return;
+    if (changing || selected === id) return lease;
     changing = true;
     ++generation;
     cancelFrame();
@@ -74,18 +79,35 @@
       message.textContent = id < 0 ? "选择一路摄像头即可重新预览。" : names[id] + " · 等待首帧";
     } catch (error) {
       selected = -1;
+      lease = null;
       clearImage("选择一路摄像头");
       message.textContent = error.message || "连接中断，请重试。";
+      if (!front) throw error;
     } finally {
       changing = false;
       controls();
+      showing = enabled();
       if (selected >= 0 && !document.hidden) fetchFrame(generation);
     }
+    return lease;
+  }
+
+  // Do not issue a select command on an automatic front -> work transition.
+  function follow(id, key) {
+    if (changing || !key || (id !== 0 && id !== 1)) return;
+    if (selected === id && lease === key && showing === enabled()) return;
+    ++generation;
+    cancelFrame();
+    selected = id; lease = key;
+    clearImage("等待 " + names[id] + " 的画面");
+    controls();
+    showing = enabled();
+    if (showing) fetchFrame(generation);
   }
 
   async function fetchFrame(current) {
     const id = selected;
-    if (generation !== current || id < 0 || lease === null || document.hidden || request) return;
+    if (!enabled() || generation !== current || id < 0 || lease === null || document.hidden || request) return;
     const controller = new AbortController();
     request = controller;
     const timeout = setTimeout(() => controller.abort(), 1450);
@@ -154,9 +176,13 @@
     }
   }
 
-  front.onclick = () => pick(0);
-  work.onclick = () => pick(1);
-  pause.onclick = () => pick(-1);
+  if (front) {
+    front.onclick = () => pick(0);
+    work.onclick = () => pick(1);
+    pause.onclick = () => pick(-1);
+  } else {
+    globalThis.cameraPreview = {select:pick, follow, get key(){return lease;}};
+  }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       ++generation;

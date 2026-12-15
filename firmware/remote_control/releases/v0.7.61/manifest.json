@@ -1,0 +1,31 @@
+{
+  "version": "0.7.61-single-preview",
+  "date": "2026-12-15",
+  "base_commit": "be2fff87e14beab1c0881755d08e2070b9fb607e",
+  "profile": "pcb_v2",
+  "camera_topology": "stm32-hub",
+  "size": 1305792,
+  "sha256": "f82d48aa2b467dc57a41c3eb65bb98ee5da02a64ed0acde1bde007e28d20280d",
+  "free_bytes": 4928,
+  "ota_transport": "cloud",
+  "ota_phase": "confirmed",
+  "boot_changed": true,
+  "stm32_changed": false,
+  "stm32_slot": "A",
+  "stm32_generation": 11,
+  "server_deployed": false,
+  "tests_passed": [
+    "test_single_web",
+    "test_camera_preview",
+    "test_vision_preview",
+    "test_web",
+    "single-tree",
+    "brown",
+    "visual-center",
+    "camera-image",
+    "camera-access",
+    "camera"
+  ],
+  "operator_visual_check": "pending",
+  "motion_test": false
+}

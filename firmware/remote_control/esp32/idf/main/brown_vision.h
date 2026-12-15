@@ -13,7 +13,7 @@ typedef struct {
     uint32_t display_encoded;
     uint16_t source_width,source_height;
     camera_image_stats_t image;
-    bool image_prepared,detection_valid;
+    bool image_prepared,detection_valid,frame_valid;
     uint16_t width,height,x,y,w,h;
     uint32_t centroid_x_q8,centroid_y_q8;
     uint16_t boundary_support;
@@ -24,8 +24,6 @@ typedef struct {
     bool horizontal_reliable,clipped_horizontal,clipped_vertical;
     rc_visual_center_t center;
 } brown_vision_stats_t;
-/* Runs only in the independent local vision task. Failure preserves the original JPEG. */
-bool brown_vision_annotate(uint8_t *jpeg,size_t *length,size_t capacity,unsigned slot,uint32_t sequence,uint32_t source_age_ms);
 void brown_vision_stats(brown_vision_stats_t *out);
 /* Independent local vision worker. The cloud uploader only copies its cache. */
 bool brown_vision_start(void);

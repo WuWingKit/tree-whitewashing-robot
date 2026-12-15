@@ -3,43 +3,107 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 const html=fs.readFileSync(new URL('../../../software/spray_bench/single.html',import.meta.url),'utf8');
 const js=html.match(/<script>([\s\S]+)<\/script>/)[1];
+const scripts=['camera-preview.js','vision-preview.js'].map(name=>{
+ assert(html.includes('src="/'+name+'"'));
+ return fs.readFileSync(new URL('../esp32/RemoteControl/'+name,import.meta.url),'utf8');
+});
+assert.match(html,/id="cameraChannelSwap"/);
+assert.match(html,/data-channel-order="swap-rb"/);
+assert.match(html,/data-rotation="180"/);
+assert.doesNotMatch(js,/camera\.jpg|createObjectURL/);
 async function test(mode) {
  const front=mode.startsWith('front');
- const calls=[],el={},get=id=>el[id]??={};
+ const calls=[],el={},get=id=>id==='cameraFront'?null:el[id]??={
+  hidden:id==='cameraImage',setAttribute(k,v){this[k]=v},getAttribute(k){return this[k]},removeAttribute(k){delete this[k]}
+ };
+ const video=['preview','frontSwitch','front409'].includes(mode);
+ const frames=[];let reads=0,beats=0,refresh,late;
+ class TestURL extends URL {static createObjectURL(){return 'blob:test'}static revokeObjectURL(){}}
+ class Image {naturalWidth=160;naturalHeight=120;async decode(){}}
  const state={state:0,available:true,estop:false,owner:false,tree:[1,0,0,0,80],
   flags:0,config:2,limits:{available:true,flags:21},encoders:{mode:2,fault_mask:0}};
  let t=0;
- const document={hidden:false,getElementById:get};
- const ctx=vm.createContext({document,window:{},localStorage:{},AbortController,URLSearchParams,
-  performance:{now:()=>t},setTimeout(fn,ms){if(ms!==450&&ms!==850){t+=ms;fn()}},clearTimeout(){},
+ const document={hidden:false,getElementById:get,addEventListener(){}};
+ const ctx=vm.createContext({document,window:{addEventListener(){}},localStorage:{},AbortController,AbortSignal,
+  URLSearchParams,URL:TestURL,Image,location:{href:'http://192.168.4.1/single/'},
+  setInterval(fn){refresh=fn},
+  performance:{now:()=>t},setTimeout(fn,ms){if([100,150,180,200,300].includes(ms)&&!(ms===300&&video)){t+=ms;fn()}},clearTimeout(){},
   async fetch(path,options){
+   if(path instanceof URL){
+    const id=Number(path.searchParams.get('id'));frames.push(id);
+    assert.equal(path.port,'81');assert.equal(path.searchParams.get('lease'),'14');
+    if(mode==='front409'&&id===0)return new Promise(resolve=>{late=resolve});
+    return {ok:true,headers:new Headers({'X-Frame-Seq':'91','X-Frame-Age-Ms':'240'}),blob:async()=>({})};
+   }
    let value=state;const op=Number(options.body?.get('op'));calls.push(op||path);
    if(path.startsWith('/api/camera/select')){
-    assert(path.includes('id='+(front?0:1)+'&'));value={lease:14}
+    assert(path.endsWith('id='+(front?0:1)));value={lease:14,rotate_degrees:180,swap_rb:true}
    }
-   if(path==='/api/vision/status')value=front?{local_camera:0,camera:mode==='frontWrong'?2:1,
-    detected:true,candidates:1,ambiguous:mode==='frontMulti',center_x:mode==='frontLeft'?54:115,width:160}:{local_camera:1,exact:mode!=='missing',fresh:true,error_px:mode==='behind'?20:-28,width:160};
+   if(path.startsWith('/api/vision/status')){
+    assert.equal(path,'/api/vision/status?id='+(front?0:1)+'&lease=14');
+    reads++;
+    if(mode==='network'||(mode==='retry'&&reads<=2))throw TypeError('network');
+    if(mode==='expired')return {ok:false,status:409};
+    if(mode==='slow')t+=520;
+    value={available:true,local_preview:true,local_camera:front?0:1,camera:front&&mode!=='frontWrong'?1:2,
+     source_age_ms:mode==='stale'?501:80,frame:reads,detected:!(mode==='warm'&&t<5100),
+     candidates:mode==='multi'?2:1,ambiguous:mode==='frontMulti',
+     center_x:mode==='frontLeft'?54:115,width:160,reference_x:80,exact:mode!=='missing',
+     fresh:mode!=='lostAfterEnter'||!state.owner,error_px:mode==='behind'?20:mode==='null'?null:-28};
+   }
    if(op===1){Object.assign(state,{owner:true,state:1,result:1,ack:11});value={seq:11,token:789}}
    if(op===23||op===24){
-    assert.equal(options.body.get('token'),'789');assert.equal(options.body.get('arg'),mode==='dry'?'6344':front?'8392':'200');
+    assert.equal(options.body.get('preview_key'),'14');assert.equal(options.body.get('token'),'789');assert.equal(options.body.get('arg'),mode==='dry'?'6344':front?'8392':'200');
+    if(mode==='noAck')throw TypeError('network');
     Object.assign(state,{state:2,ack:12,result:mode==='reject'?2:1});value={seq:12};
    }
    if(op===2&&mode==='hidden'){document.hidden=true;document.onvisibilitychange()}
+   if(op===2&&mode==='heartbeat'&&!beats++)throw TypeError('lost reply');
+   if(op===2&&late){late({ok:false,status:409});await new Promise(setImmediate)}
+   if(op===2&&video)state.sight=[1,0];
    if(op===2&&mode!=='reject')Object.assign(state,{owner:false,state:0,tree:[1,9,0,158,600]});
    return {ok:true,json:async()=>value};
   }});
+ for(const src of scripts)vm.runInContext(src,ctx);
  vm.runInContext(js,ctx);await new Promise(setImmediate);
  assert.equal(get('start').disabled,false);
- get('route').value=front?'front':'work';get('route').onchange();
+ get('route').value=front?'front':'work';await get('route').onchange();
+ if(video){
+  get('video').checked=true;await get('video').onchange();await new Promise(setImmediate);
+  assert.deepEqual(frames,[front?0:1]);assert(!calls.includes(1));
+  if(mode!=='front409'){
+   await refresh();
+   assert.equal(get('cameraImage')['data-rotation'],'180');
+   assert.equal(get('cameraImage')['data-channel-order'],'swap-rb');
+   assert.equal(get('cameraImage').hidden,false);
+  }
+ }
  get('safe').checked=mode!=='unchecked';get('ticks').value='200';get('speed').value=mode==='dry'?'7200':'3600';get('wet').checked=mode==='wet';
  const click=get('start').onclick;await Promise.all([click(),click()]);
- if(['frontLeft','frontWrong','frontMulti','missing','behind','unchecked'].includes(mode))assert(!calls.includes(1));
+ if(!video)assert.equal(frames.length,0);
+ if(video&&mode!=='front409')assert.equal(calls.filter(x=>String(x).includes('/select?')).length,1);
+ if(mode==='warm')assert(t>5000);
+ if(mode==='network')assert.equal(reads,3);
+ if(mode==='retry')assert(reads>=4);
+ if(mode==='lostAfterEnter'||mode==='noAck'){
+  assert.deepEqual(calls.filter(x=>typeof x==='number'),mode==='noAck'?[1,23]:[1]);
+  assert(calls.includes('/api/stop'));return;
+ }
+ if(mode==='heartbeat'){assert.deepEqual(calls.filter(x=>typeof x==='number'),[1,23,2,2]);return}
+ if(['slow','multi','stale','expired','null','network','frontLeft','frontWrong','frontMulti','missing','behind','unchecked'].includes(mode))assert(!calls.includes(1));
  else{
   assert.deepEqual(calls.filter(x=>typeof x==='number'),[1,mode==='wet'?24:23,2]);
   assert.equal(calls.includes('/api/stop'),mode==='reject'||mode==='hidden');
   assert.equal(get('wet').checked,false);
  }
+ if(mode==='preview'){
+  assert(!calls.some(x=>String(x).includes('camera/stop')));
+  get('video').checked=false;await get('video').onchange();
+ }
+ if(mode==='frontSwitch'||mode==='front409')assert(frames.includes(1));
  if(mode!=='unchecked')assert(calls.at(-1).startsWith('/api/camera/stop?'));
 }
-for(const m of ['dry','wet','missing','behind','unchecked','reject','hidden','front','frontLeft','frontMulti','frontWrong'])await test(m);
-console.log('single-tree UI: 11 scenarios passed');
+const modes=['dry','wet','missing','behind','unchecked','reject','hidden','front','frontLeft','frontMulti','frontWrong',
+ 'multi','stale','expired','slow','null','warm','network','retry','heartbeat','lostAfterEnter','noAck','preview','frontSwitch','front409'];
+for(const m of modes)try{await test(m)}catch(e){console.error(m);throw e}
+console.log('single-tree UI:',modes.length,'scenarios passed');

@@ -17,8 +17,8 @@ static bool cameraDiagSeen=false;
 #include <lwip/sockets.h>
 #include "src/rc_camera_access.h"
 #include "control_recovery.h"
-extern const unsigned char sensor_page_start[] asm("_binary_index_html_start");
-extern const unsigned char sensor_page_end[] asm("_binary_index_html_end");
+extern const unsigned char sensor_page_start[] asm("_binary_index_html_gz_start");
+extern const unsigned char sensor_page_end[] asm("_binary_index_html_gz_end");
 static bool sensorsStarted=false;
 static constexpr uint32_t LAN_PREVIEW_LEASE_MS=4500u;
 static portMUX_TYPE lanPreviewMux=portMUX_INITIALIZER_UNLOCKED;
@@ -164,7 +164,7 @@ static void sensorRoutes() {
   reply(200,json+"}");
  });
 #ifdef TREE_SENSOR_USB
- server.on("/sensors",HTTP_GET,[](){server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",(const char*)sensor_page_start,sensor_page_end-sensor_page_start-1);});
+ server.on("/sensors",HTTP_GET,[](){server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");server.send_P(200,"text/html; charset=utf-8",(const char*)sensor_page_start,sensor_page_end-sensor_page_start);});
  server.on("/api/camera/select",HTTP_POST,[](){
   if(otaLocked) {reply(423,"{\"error\":\"firmware maintenance lock\"}");return;}
   const bool homepage=server.arg("preview")=="1";

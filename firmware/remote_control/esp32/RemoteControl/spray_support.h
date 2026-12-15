@@ -31,7 +31,7 @@ static int16_t treeVisual=999;
 static int16_t treeObservation(const brown_vision_stats_t &v,uint32_t now) {
     if(v.camera!=(treeFront?1:2) || now-v.source_at_ms>=500u ||
        (int32_t)(v.source_at_ms-treeCameraAt)<0 || !v.width || v.ambiguous)return 999;
-    if(!v.candidates && v.image_prepared)return treeFront?2998:998;
+    if(!v.candidates && v.frame_valid)return treeFront?2998:998;
     if(!v.detection_valid || v.candidates!=1 || (v.incomplete&BROWN_INCOMPLETE_GROWTH))return 999;
     if(treeFront){
         // Match the already rotated v0.7.57 LAN display.
@@ -240,6 +240,25 @@ static void sprayRequest() {
        (!numberArg("token",1,2147483647L,owner) || !numberArg("seq",1,2147483647L,seq))) {
         reply(409,"{\"error\":\"台架会话已结束\",\"session_expired\":true}");return;
     }
+#ifdef TREE_CAMERA_STM32_HUB
+    // Recheck at receipt: a delayed start must not inherit another camera
+    // lease or rely on a target that expired after the last browser GET.
+    if(op==RC_TREE_DRY || op==RC_TREE_WET){
+        long key=0;const bool front=(arg&8192)!=0;
+        brown_vision_stats_t v{};brown_vision_stats(&v);
+        const uint32_t now=millis();
+        const int x2=2*(int)v.width-2*(int)v.x-(int)v.w;
+        if(!numberArg("preview_key",1,0x7fffffffL,key) || (uint32_t)key!=lanPreviewKey() ||
+           v.camera!=(front?1:2) || !v.frame_valid || !v.detection_valid || v.ambiguous ||
+           v.candidates!=1 || !v.width || now-v.source_at_ms>=RC_VISUAL_CENTER_FRESH_MS ||
+           (v.incomplete&BROWN_INCOMPLETE_GROWTH) ||
+           (front ? (x2<v.width || x2*5>9*v.width) :
+             (!rc_visual_center_fresh(&v.center,now) || !v.center.exact || v.center.sequence!=v.last_frame ||
+              (x2-(int)rc_visual_reference_x2(v.width))*500>(int)(v.width*RC_VISUAL_CENTER_BAND_PERMILLE)))){
+            reply(409,"{\"error\":\"启动前目标或相机会话已变化，请重新确认\"}");return;
+        }
+    }
+#endif
     const SprayReceipt receipt=sprayCommand(op,arg,owner,seq);
     if(receipt.error) {
         reply(receipt.code,String("{\"error\":\"")+receipt.error+"\""+
