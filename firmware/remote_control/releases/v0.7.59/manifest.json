@@ -1,0 +1,28 @@
+{
+  "version": "0.7.59-camera-180",
+  "date": "2026-12-15",
+  "base_commit": "8cacaded94c0ae5a28fd046f2aec0b2636492b97",
+  "profile": "pcb_v2",
+  "camera_topology": "stm32-hub",
+  "size": 1309904,
+  "sha256": "67f7f581b7eed6e6fb6d10fbe773c934f66c700992d17bb5b9306ffc76b9abcb",
+  "free_bytes": 816,
+  "ota_transport": "cloud",
+  "ota_phase": "confirmed",
+  "boot_changed": true,
+  "stm32_changed": false,
+  "stm32_slot": "A",
+  "stm32_generation": 11,
+  "server_deployed": false,
+  "tests_passed": [
+    "camera-image",
+    "brown",
+    "visual-center",
+    "camera preview",
+    "vision preview",
+    "single-tree UI",
+    "web controls"
+  ],
+  "operator_visual_check": "pending",
+  "motion_test": false
+}

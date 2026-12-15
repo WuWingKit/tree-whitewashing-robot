@@ -1,6 +1,22 @@
 #include "camera_image.h"
 #include <string.h>
 
+bool camera_image_tile_180(uint8_t *dst, unsigned width, unsigned height,
+                           const uint8_t *src, unsigned left, unsigned top,
+                           unsigned right, unsigned bottom) {
+    if(!dst || !src || width>320u || height>240u || left>right || top>bottom ||
+       right>=width || bottom>=height) return false;
+    for(unsigned y=top;y<=bottom;y++) {
+        size_t end=((size_t)(height-y)*width-left)*3u;
+        for(unsigned x=left;x<=right;x++) {
+            end-=3u;
+            memcpy(dst+end,src,3u);
+            src+=3u;
+        }
+    }
+    return true;
+}
+
 static unsigned difference(unsigned a, unsigned b) { return a > b ? a-b : b-a; }
 static unsigned maximum(const uint8_t *p) {
     unsigned v=p[0]>p[1]?p[0]:p[1]; return v>p[2]?v:p[2];

@@ -9,6 +9,13 @@ extern "C" {
 
 #define CAMERA_IMAGE_PROFILE "edge-denoise-highlight-v1"
 #define CAMERA_IMAGE_JPEG_QUALITY 93
+
+/* Place an RGB888 decoder tile at its half-turn position. The source is
+ * tightly packed (including partial edge tiles); destination is width*height.
+ * Rotation keeps RGB channels together, independent of display R/B correction. */
+bool camera_image_tile_180(uint8_t *dst, unsigned width, unsigned height,
+                           const uint8_t *src, unsigned left, unsigned top,
+                           unsigned right, unsigned bottom);
 typedef struct {
     uint16_t white_clip_permille, channel_clip_permille;
     uint16_t denoised_permille, highlight_permille;

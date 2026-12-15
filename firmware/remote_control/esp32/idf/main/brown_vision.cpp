@@ -36,13 +36,10 @@ UINT input(JDEC *decoder,BYTE *out,UINT wanted) {
 }
 UINT output(JDEC *decoder,void *data,JRECT *rect) {
     auto *d=static_cast<Decode*>(decoder->device);
-    if(rect->right>=d->width||rect->bottom>=d->height||rect->right<rect->left||rect->bottom<rect->top)return 0;
-    const unsigned span=rect->right-rect->left+1u;
-    const auto *source=static_cast<const uint8_t*>(data);
-    for(unsigned y=rect->top;y<=rect->bottom;y++) {
-        memcpy(rgb+3u*((size_t)y*d->width+rect->left),source,3u*span);source+=3u*span;
-    }
-    return 1;
+    // Both Hub cameras feed the same oriented pixels to detection and
+    // drawing. LAN and cloud keep their existing per-view transforms.
+    return camera_image_tile_180(rgb,d->width,d->height,static_cast<const uint8_t*>(data),
+                                 rect->left,rect->top,rect->right,rect->bottom)?1u:0u;
 }
 class Stream : public jpge::output_stream {
 public:
@@ -136,7 +133,7 @@ extern "C" bool brown_vision_annotate(uint8_t *jpeg,size_t *length,size_t capaci
     }
     /* Improve selected-camera video even when no target is found. Single
        generation of encoding after processing AND drawing; bounded output. */
-    if(next.image_prepared || (found.count && !found.ambiguous)) {
+    { // Always encode the oriented frame, even if the display filter was skipped.
         Stream stream;jpge::params parameters;parameters.m_quality=CAMERA_IMAGE_JPEG_QUALITY;parameters.m_subsampling=jpge::H1V1;
         jpge::jpeg_encoder encoder;
         ok=encoder.init(&stream,(int)context.width,(int)context.height,3,parameters);
@@ -177,8 +174,10 @@ void vision_worker(void *) {
             if(length && (!seen || sequence!=previous_sequence)) {
                 previous_sequence=sequence;seen=true;
                 const uint32_t source_ms=(uint32_t)(esp_timer_get_time()/1000)-age;
-                (void)brown_vision_annotate(worker_input,&length,max_jpeg,camera-1u,sequence,age);
-                if(requested_camera.load()==camera) {
+                // A failed decode/encode leaves an unrotated source JPEG.
+                // Drop it rather than briefly flipping the live stream back.
+                if(brown_vision_annotate(worker_input,&length,max_jpeg,camera-1u,sequence,age) &&
+                   requested_camera.load()==camera) {
                     xSemaphoreTake(image_lock,portMAX_DELAY);
                     memcpy(latest_jpeg,worker_input,length);latest_length=length;latest_sequence=sequence;
                     latest_source_ms=source_ms;latest_camera=camera;

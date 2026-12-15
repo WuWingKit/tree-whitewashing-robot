@@ -17,7 +17,28 @@ static void prepare(void) {
     assert(camera_image_prepare(rgb,W,H,scratch+1,BYTES,&stats));
     assert(scratch[0]==23 && scratch[BYTES+1]==57);
 }
+static void rotated_tiles(void) {
+    /* Two adjacent tiles and a partial bottom row on an odd-sized frame. */
+    uint8_t source[45], dest[47]={0};
+    for(unsigned k=0;k<sizeof source;k++)source[k]=(uint8_t)(k+1u);
+    assert(camera_image_tile_180(dest+1,5,3,source,0,0,2,1));
+    assert(camera_image_tile_180(dest+1,5,3,source+18,3,0,4,1));
+    assert(camera_image_tile_180(dest+1,5,3,source+30,0,2,4,2));
+    const uint8_t order[]={14,13,12,11,10,9,8,5,4,3,7,6,2,1,0};
+    for(unsigned i=0;i<15u;i++)assert(!memcmp(dest+1+3*i,source+3*order[i],3));
+    assert(!camera_image_tile_180(dest+1,5,3,source,3,0,5,0));
+    assert(!camera_image_tile_180(dest+1,5,3,source,0,2,2,1));
+    assert(dest[0]==0 && dest[46]==0);
+    /* Verify a second half-turn restores every channel at a real frame size. */
+    static uint8_t frame[160*120*3], turned[sizeof frame], restored[sizeof frame];
+    for(unsigned i=0;i<sizeof frame;i++)frame[i]=(uint8_t)(i*13u);
+    assert(camera_image_tile_180(turned,160,120,frame,0,0,159,119));
+    assert(!memcmp(turned,frame+sizeof frame-3,3));
+    assert(camera_image_tile_180(restored,160,120,turned,0,0,159,119));
+    assert(!memcmp(restored,frame,sizeof frame));
+}
 int main(void) {
+    rotated_tiles();
     memset(rgb,127,sizeof rgb);memcpy(original,rgb,sizeof rgb);
     assert(!camera_image_prepare(rgb,W,H,scratch,BYTES-1,&stats));
     assert(!memcmp(rgb,original,sizeof rgb));

@@ -95,7 +95,8 @@ dual=d.camera_mode==='usb_and_stm32_spi';
 const stmHub=d.camera_mode==='stm32_usb_hub';
 if(hubMode!==stmHub){
  hubMode=stmHub;
- $('preview1').classList.toggle('camera-rotated',stmHub);
+ // /sensors requests raw JPEGs, bypassing the Hub vision worker.
+ $('preview0').classList.toggle('camera-rotated',stmHub);
  whiteBalance.forEach((gains,id)=>applyBalance(id,gains));
 }
 $('cameraMode').textContent=stmHub?'两台相机通过 STM32 USB2 Hub 接入。每次预览一路，选好清晰度后点击采集。':dual?'两路相机分接 ESP32 和 STM32。':'同一 USB 主机，每次采集一路。';
@@ -160,6 +161,7 @@ async function image(id){
      candidate=URL.createObjectURL(await r.blob());
      const decoded=new Image();decoded.src=candidate;await decoded.decode();
      if(p.epoch!==epoch || !p.enabled)return;
+     if(hubMode)img.classList.toggle('camera-rotated',r.headers.get('X-Vision-Processed')==='1'?id===1:id===0);
      const old=img.getAttribute('src');img.src=candidate;candidate=undefined;
      img.hidden=false;p.seq=seq;
      if(old?.startsWith('blob:'))URL.revokeObjectURL(old);
