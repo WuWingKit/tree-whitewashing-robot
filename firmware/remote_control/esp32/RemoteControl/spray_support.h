@@ -183,7 +183,7 @@ struct SprayReceipt {
     bool expired;
 };
 
-static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq,int hz=0,int pct=0) {
+static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq,int hz=0,int pct=0,bool demo=false) {
     if(op<RC_SPRAY_ENTER || op>RC_TREE_WET ||
        (op==RC_SPRAY_AUTO_LIMITS && (arg || !(sprayConfig&RC_SPRAY_CFG_LIMITS) ||
           !sprayLimitsSeen || millis()-sprayLimitsAt>=700u)) ||
@@ -250,7 +250,7 @@ static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq,in
         sprayHoldAt=now;
     }
     const bool job=hz && (op==RC_TREE_DRY || op==RC_TREE_WET);
-    const uint16_t command=job?sendFrame(RC_TREE_JOB,hz,(arg&0x27ff)|((pct/25-1)<<11)|(op==RC_TREE_WET?16384:0)):
+    const uint16_t command=job?sendFrame(demo?RC_TREE_DEMO_JOB:RC_TREE_JOB,hz,(arg&0x27ff)|((pct/25-1)<<11)|(op==RC_TREE_WET?16384:0)):
         sendFrame(RC_SPRAY,(int16_t)op,(int16_t)arg);
     if(op==RC_SPRAY_EXIT) sprayCancelLease();
     else {sprayWaiting=true;sprayPending=command;sprayPendingOp=(uint8_t)op;}
@@ -292,12 +292,16 @@ static void sprayRequest() {
         }
     }
 #endif
-    long hz=0,pct=0;
+    long hz=0,pct=0,demo=0;
     if((op==RC_TREE_DRY || op==RC_TREE_WET) && (server.hasArg("hz") || server.hasArg("pct")) &&
        (!numberArg("hz",200,7200,hz) || !numberArg("pct",50,100,pct) || pct%25)){
         reply(400,"{\"error\":\"频率或行程无效\"}");return;
     }
-    const SprayReceipt receipt=sprayCommand(op,arg,owner,seq,hz,pct);
+    if(server.hasArg("demo") && (!numberArg("demo",0,1,demo) ||
+       (demo && (!hz || (arg&8192) || (op!=RC_TREE_DRY && op!=RC_TREE_WET))))){
+        reply(400,"{}");return;
+    }
+    const SprayReceipt receipt=sprayCommand(op,arg,owner,seq,hz,pct,demo!=0);
     if(receipt.error) {
         reply(receipt.code,String("{\"error\":\"")+receipt.error+"\""+
               (receipt.expired?",\"session_expired\":true":"")+"}");

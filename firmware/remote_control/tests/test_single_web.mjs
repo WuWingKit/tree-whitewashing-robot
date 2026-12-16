@@ -36,6 +36,12 @@ async function test(mode) {
     return {ok:true,headers:new Headers({'X-Frame-Seq':'91','X-Frame-Age-Ms':'240'}),blob:async()=>({})};
    }
    let value=state;const op=Number(options.body?.get('op'));calls.push(op||path);
+   if(path==='/api/wheel/reset'){
+    assert.equal(options.method,'POST');
+    if(mode==='resetReject')return {ok:false,status:409,json:async()=>({error:'busy'})};
+    value={seq:44};state.encoders.fault_mask=0;
+    state.encoders.reset_seq=mode==='resetOldAck'?43:44;
+   }
    if(path.startsWith('/api/camera/select')){
     assert(path.endsWith('id='+(front?0:1)));value={lease:14,rotate_degrees:180,swap_rb:true}
    }
@@ -53,6 +59,7 @@ async function test(mode) {
    }
    if(op===1){Object.assign(state,{owner:true,state:1,result:1,ack:11});value={seq:11,token:789}}
    if(op===23||op===24){
+    assert.equal(options.body.get('demo'),mode==='demo'?'1':'0');
     assert.equal(options.body.get('pct'),'75');assert.equal(options.body.get('hz'),mode==='dry'?'7200':'3600');
     assert.equal(options.body.get('preview_key'),'14');assert.equal(options.body.get('token'),'789');assert.equal(options.body.get('arg'),mode==='dry'?'6344':front?'8392':'200');
     if(mode==='staleOnArrival' && calls.filter(x=>x===23).length===1)
@@ -75,6 +82,22 @@ async function test(mode) {
   }});
  for(const src of scripts)vm.runInContext(src,ctx);
  vm.runInContext(js,ctx);await new Promise(setImmediate);
+ if(mode==='demo')get('demo').checked=true;
+ if(mode.startsWith('reset')){
+  Object.assign(state.encoders,{reported:true,cps:[0,0,0,0],fault_mask:15});
+  if(mode==='resetMoving')state.encoders.cps[0]=20;
+  vm.runInContext('show(snapshot)',ctx);
+  assert(get('start').disabled);
+  if(mode==='resetMoving'){assert(get('resetWheel').disabled);return}
+  assert(!get('resetWheel').disabled);
+  await Promise.all([get('resetWheel').onclick(),get('resetWheel').onclick()]);
+  assert.equal(calls.filter(x=>x==='/api/wheel/reset').length,1);
+  assert(!calls.some(x=>typeof x==='number'||x==='/api/arm'||x==='/api/drive'));
+  if(mode==='resetOK'){
+   assert.match(get('note').textContent,/故障已复位/);assert(!get('start').disabled);
+  }else assert.doesNotMatch(get('note').textContent,/故障已复位/);
+  return;
+ }
  if(mode==='limits'){
   state.tree=[1,10,12,0,80];state.state=0;state.reason=0;
   vm.runInContext('show(snapshot)',ctx);
@@ -135,7 +158,9 @@ async function test(mode) {
  if(mode==='frontSwitch'||mode==='front409')assert(frames.includes(1));
  if(mode!=='unchecked')assert(calls.at(-1).startsWith('/api/camera/stop?'));
 }
-const modes=['oldTerminal','readGap','estop','limits','oldBoard','invalidPct','invalidHz','gap','staleOnArrival','dry','wet','missing','behind','unchecked','reject','hidden','front','frontLeft','frontMulti','frontWrong',
+const modes=['resetOK','resetReject','resetOldAck','resetMoving','oldTerminal','readGap','estop','limits','oldBoard','invalidPct','invalidHz','gap','staleOnArrival','dry','wet','missing','behind','unchecked','reject','hidden','front','frontLeft','frontMulti','frontWrong',
  'multi','stale','expired','slow','null','warm','network','retry','heartbeat','lostAfterEnter','noAck','preview','frontSwitch','front409'];
 for(const m of modes)try{await test(m)}catch(e){console.error(m);throw e}
 console.log('single-tree UI:',modes.length,'scenarios passed');
+
+await test('demo');

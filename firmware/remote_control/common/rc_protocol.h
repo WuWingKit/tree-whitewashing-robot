@@ -25,6 +25,7 @@ extern "C" {
  * PROFILE: seq=active cycle Hz (0 idle), left/right=saved servo endpoints. */
 /* 0.7.63: only a post-stop image may authorize coating. Distinct profile
  * ID keeps a mixed pair from accepting a new job through the web panel. */
+enum { RC_WHEEL_RESET=0x26, RC_TREE_DEMO_JOB=0x27 };
 enum { RC_TREE_JOB=0x23, RC_TREE_PARKED=0x24, RC_TREE_SLOW=0x25, RC_STATUS_TREE_PROFILE=0x98 };
 enum { RC_DRIVE=1, RC_STOP=2, RC_ARM=3, RC_UPPER=4, RC_ACTUATOR=10, RC_SPRAY=0x20, RC_TREE_FRAME=0x21, RC_MIXER_SET=0x22, RC_STATUS_TREE=0x96,
        RC_STATUS_DISARMED=0x80, RC_STATUS_ARMED=0x81, RC_STATUS_ESTOP=0x82,

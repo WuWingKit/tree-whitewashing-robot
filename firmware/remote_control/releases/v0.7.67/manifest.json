@@ -1,0 +1,26 @@
+{
+  "version": "0.7.67-video-demo",
+  "source_base": "6e81b1cc40692504c4892ad76c06c2343cc3edb6",
+  "video_demo_default": true,
+  "departure_pwm_permille": 200,
+  "departure_duration_ms": 1000,
+  "settle_before_departure_ms": 350,
+  "work_tof_min_mm": 118,
+  "work_tof_max_mm": 138,
+  "normal_mode_preserved": true,
+  "wheel_reset_arms_vehicle": false,
+  "ota_confirmed": [],
+  "esp32": {
+    "target": "tree-robot-esp32s3",
+    "version": "0.7.67-video-demo",
+    "size": 1309632,
+    "sha256": "ea360c24f92bd6e79b9e4535fc594bd2532bffe8f20e288a287e7d1eecfd4fe8",
+    "file": "app.bin"
+  },
+  "stm32": {
+    "size": 95636,
+    "sha256": "45e7c950310eeda7456d78b6196a7fe3e441ead4b508d993c1d51d4bbc66f626"
+  },
+  "motion_test": false,
+  "server_deployed": false
+}

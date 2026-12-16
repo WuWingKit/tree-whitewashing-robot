@@ -48,6 +48,8 @@ summary{cursor:pointer}#calibrate{color:#15614b}
 <datalist id="rates"><option>1200</option><option>3600</option><option>4800</option><option>6000</option><option>7200</option></datalist>
 <p>支持 200–7200 Hz，启动时锁定参数。寻限速度独立，范围仅对本次有效。</p>
 <label><input type="checkbox" id="wet"> 上升时喷水（首次请空跑）</label>
+<p><label><input type="checkbox" id="demo" checked> 视频演示：开爪后前行 1 秒（20% PWM）</label></p>
+<button id="resetWheel" disabled>复位轮速故障（不行驶）</button>
 <p id="plan"></p><div id="flow"></div><p id="block"></p>
 <label><input type="checkbox" id="safe"> 已核对方向、开爪间隙、净空与急停</label><p>
 </section>
@@ -58,7 +60,7 @@ summary{cursor:pointer}#calibrate{color:#15614b}
 const $=id=>document.getElementById(id),sleep=t=>new Promise(r=>setTimeout(r,t));
 const phases=['待机','张开环臂','等待停车稳定','定距前移','停车定位','合爪与上升','开爪回落并驶离','车尾已见管，正在停车','已停车，等待回底','单株完成','任务中止','前摄跟踪','减速等待前侧测距','停车复测，切换作业相机','差速调整与接近'];
 const faults=['','检查标定、下限和两侧净空','板间失联','轮速异常','检查测距或侧方障碍','目标丢失或不明确','已越过中心，请复位','作业距离不符','检查台架故障','车尾未在预定区间见管，请检查位置','超出寻树范围','停止指令或监护中断','上升后下限仍未释放，检查开关或滑台','超出纠偏范围或未回正，重新摆位','识别帧持续过期，已停车，请检查相机','回程结束未确认下限，请核对回底','下限提前触发，检查行程与开关','离底过早或下限信号变化'];
-$('route').onchange=()=>{$('guide').textContent=$('route').value==='work'?'右侧棕色管须在作业相机左半幅，两条侧边清晰可见。':'车右前方放棕色管，前摄像头右半幅可见。前侧测距停车后自动切换作业相机。后侧测到即停。';return setupPreview()};
+$('route').onchange=()=>{if($('demo').checked)$('route').value='work';$('guide').textContent=$('route').value==='work'?'右侧棕色管须在作业相机左半幅，两条侧边清晰可见。':'车右前方放棕色管，前摄像头右半幅可见。前侧测距停车后自动切换作业相机。后侧测到即停。';return setupPreview()};
 let busy=false,stop=false,ref,last,lease=0;
 $('ticks').value=localStorage.treeTicks||'';if(!$('ticks').value)$('odometry').open=true;
 function msg(t){$('note').textContent=t}
@@ -70,7 +72,7 @@ async function api(path,body){
  }finally{clearTimeout(timer)}
 }
 const camera=globalThis.cameraPreview,vision=globalThis.visionPreview;
-const slot=()=>$('route').value==='front'?0:1;
+const slot=()=>$('demo').checked?1:$('route').value==='front'?0:1;
 let preparing=false,activeCamera=-1,checking=false,reading=false;
 async function release(){
  if(camera)await camera.select(-1).catch(()=>{});
@@ -134,19 +136,43 @@ async function checkTarget(id,limit){
  }
  throw Error(why);
 }
-let panel=null,snapshot;
+let panel=null,snapshot,resetting=false;
+$('resetWheel').onclick=async()=>{
+ if(busy||preparing||panel||resetting||$('resetWheel').disabled)return;
+ resetting=true;$('start').disabled=$('resetWheel').disabled=true;
+ msg('正在请求复位，车辆保持停止');
+ try{
+  const a=await api('/api/wheel/reset',{});
+  for(let i=0;i<12;i++){
+   await sleep(150);
+   if(document.hidden)throw Error('已暂停，请重新读取状态');
+   const s=await api('/api/spray');show(s);
+   if(s.encoders?.reported&&s.encoders.reset_seq===a.seq&&s.encoders.fault_mask===0){
+    msg('轮速故障已复位，车辆未启用行驶');return;
+   }
+  }
+  throw Error('未确认复位，请确认已退出标定且车辆停稳');
+ }catch(e){msg(e.status===409?'请先退出标定和操控，并保持车辆停稳':e.message||'复位未确认')}finally{
+  resetting=false;if(snapshot&&!panel&&!busy)show(snapshot);
+ }
+};
 const stages=['','标定','张开环臂','底部待命','合爪','上升','关泵开爪','下降','已回底','已停止','寻找下限','释放下限','寻找上限','回底'];
+$('demo').onchange=()=>{
+ if($('demo').checked)$('route').value='work';
+ plan();if(snapshot)show(snapshot);return setupPreview();
+};
+if($('demo').checked)$('route').value='work';
 function plan(){
  const s=snapshot||{},pct=Number($('pct').value),hz=Number($('speed').value);
  const span=Math.floor(s.high*pct/100),pump=$('wet').checked;
  $('plan').textContent=(pump?'带液':'空跑')+' · '+pct+'% · '+(span>0&&hz>=200&&hz<=7200?
  span+' 脉冲 · 单程至少 '+(span/hz).toFixed(1)+' 秒（不含加速及等待）':'请确认行程与频率');
  $('flow').textContent=($('route').value==='front'?'前摄进场 → 减速 → 前侧停车测距 → 切换相机与纠偏 → ':'')+
- '停稳取像 + 测距 118–138 mm → 锁定合爪 → '+(pump?'开泵上升 → 顶部关泵':'无水上升')+' → 开爪 → 停车回降到底后前行 → 后侧见管停车 → 确认回底';
+ '停稳取像 + 测距 118–138 mm → 锁定合爪 → '+(pump?'开泵上升 → 顶部关泵':'无水上升')+($('demo').checked?' → 开爪 → 前行1秒停车（侧距不参与）并回降 → 确认回底':' → 开爪 → 停车回降到底后前行 → 后侧见管停车 → 确认回底');
 }
 for(const k of ['speed','pct','wet','route'])$(k).oninput=plan;
 function mount(){
- if(busy||preparing||panel)return;
+ if(busy||preparing||panel||resetting)return;
  msg('');snapshot=null;$('start').disabled=true;$('safe').checked=$('wet').checked=false;
  $('video').checked=false;$('video').disabled=$('route').disabled=true;
  $('previewPanel').hidden=true;release();$('feedback').textContent='';
@@ -178,7 +204,7 @@ function show(s){
  const limit=!s.limits?.available?'限位状态未更新':(lf&3)===3?'上下限同时触发，请检查接线':bottom?'下限已触发，正常在底部':busy?'下限已离开':'请先回底，等待下限稳定触发';
  $('profile').textContent=fresh?'滑台 '+(s.high||'—')+' 脉冲 · 张开 '+(open||'—')+' / 合拢 '+(close||'—')+
  ' · '+limit+((s.config&2)?' · 已保存':' · 标定不完整'):'等待新版 STM32 标定回报';
- $('calibrate').disabled=busy||preparing||!s.available||s.estop||s.owner||![0,1,8,9].includes(s.state);
+ $('calibrate').disabled=busy||preparing||resetting||!s.available||s.estop||s.owner||![0,1,8,9].includes(s.state);
 
  const [live,p,f,d,roll]=s.tree||[];
  last=live&&s.available?roll:null;
@@ -200,10 +226,13 @@ function show(s){
  $('feedback').textContent='前侧 '+mm(1)+' · 作业 '+mm(0)+' · 后侧 '+mm(2)+' mm'+
  (!busy||!loc||cam<0?'':' ｜ '+(cam?'作业':'前方')+'相机 '+(x===997?'待图像更新':x===999?'等待有效帧':off===998?'无目标':off===-498?'左侧入画':'偏移 '+(off/10).toFixed(1)+'%'));
  const issue=last==null||!fresh?'等待配套双板状态':s.estop?'急停已触发':!bottom?limit:
- !(s.config&2)||!s.high||!open||!close?'请先完成并保存标定':s.encoders?.mode!==2||s.encoders.fault_mask?'请检查四轮 PID':
+ !(s.config&2)||!s.high||!open||!close?'请先完成并保存标定':s.encoders?.mode!==2||(s.encoders.fault_mask&&!$('demo').checked)?'请检查四轮 PID':
  s.owner||![0,1,8,9].includes(s.state)?'请先退出已有台架会话':'';
  $('block').textContent=busy?'保持本页前台，切走会停止':issue;
- $('start').disabled=busy||preparing||!camera||!vision||!!issue;
+ $('start').disabled=busy||preparing||resetting||!camera||!vision||!!issue;
+ $('resetWheel').disabled=resetting||busy||preparing||!!panel||!s.available||s.estop||s.owner||
+  ![0,9].includes(s.state)||!s.encoders?.reported||!s.encoders.fault_mask||
+  s.encoders.cps?.some(v=>v!==0);
  if(busy&&s.state>=2&&s.state<=8)$('meter').textContent+=' · '+(stages[s.state]||'')+(hz?' · '+hz+' Hz':'');
  if(!busy)$('meter').textContent+=' · '+(issue||'起点正常，可准备作业');
  return p
@@ -217,18 +246,22 @@ function halt(){
 $('halt').onclick=halt;
 function guard(){if(stop||document.hidden)throw Error('操作中止')}
 async function run(){
- if(panel||busy||preparing||document.hidden||!camera||!vision||$('start').disabled)return;
+ if(panel||busy||preparing||resetting||document.hidden||!camera||!vision||$('start').disabled)return;
  const hz=Number($('speed').value),pct=Number($('pct').value);
  if(!Number.isInteger(hz)||hz<200||hz>7200||![50,75,100].includes(pct))return msg('频率或行程无效');
  const speed=Math.max(0,[3600,4800,6000,7200].indexOf(hz));
  const n=+$('ticks').value,op=$('wet').checked?24:23;
  if(!$('safe').checked||!Number.isInteger(n)||n<80||n>2000)return msg('先核对测试条件和每轮计数');
+ if($('demo').checked&&snapshot?.encoders?.fault_mask){
+  await $('resetWheel').onclick();
+  if(resetting||snapshot?.encoders?.fault_mask)return;
+ }
  localStorage.treeTicks=n;busy=true;$('pct').disabled=$('calibrate').disabled=true;stop=false;$('start').disabled=true;
  let own=false,seq=0;
  try{
- const front=$('route').value==='front';
+ const demo=$('demo').checked,front=!demo&&$('route').value==='front';
  $('route').disabled=true;
- for(const key of ['ticks','speed','wet','safe','zero','read'])$(key).disabled=true;
+ for(const key of ['ticks','speed','wet','safe','zero','read','demo'])$(key).disabled=true;
  msg(front?'等待前摄识别右前方棕色管…':'等待作业相机识别棕色管…');
  checking=true;activeCamera=slot();
  lease=await camera.select(activeCamera);
@@ -243,7 +276,7 @@ async function run(){
   if(s.ack===a.seq&&s.state===1&&s.result===1&&!(s.flags&4096))break;
   if(k>=12)throw Error('台架未确认');
  }
- const cmd=op=>api('/api/spray',{op,token:a.token,seq:++seq,preview_key:lease,...(op===2?{}:{hz,pct}),arg:op===2?0:n+speed*2048+(front?8192:0)});
+ const cmd=op=>api('/api/spray',{op,token:a.token,seq:++seq,preview_key:lease,...(op===2?{}:{hz,pct,demo:demo?1:0}),arg:op===2?0:n+speed*2048+(front?8192:0)});
  // Only retry an explicit pre-dispatch rejection. Never replay a lost ACK.
  let job;
  for(let i=0;;i++){
@@ -288,7 +321,7 @@ async function run(){
   if(!$('video').checked||document.hidden){
    await release();$('video').checked=false;$('previewPanel').hidden=true;
   }
-  for(const key of ['ticks','speed','wet','safe','zero','read'])$(key).disabled=false;
+  for(const key of ['ticks','speed','wet','safe','zero','read','demo'])$(key).disabled=false;
   snapshot=null;busy=false;$('pct').disabled=$('route').disabled=false;$('wet').checked=false;$('safe').checked=false;plan();
  }
 }

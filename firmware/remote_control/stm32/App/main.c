@@ -190,6 +190,9 @@ static void test_outputs(uint32_t now) {
 static int16_t wheel_cps[4];
 static uint8_t wheel_fault;
 #if ROBOT_WHEEL_MODE == 2
+#include "rc_wheel_reset.h"
+static uint32_t wheels_quiet_at;
+static uint16_t wheel_reset_ack;
 static int16_t wheel_pwm[4];
 static rc_wheel_pid_t wheel_pid[4];
 static const rc_wheel_pid_config_t wheel_config={ROBOT_WHEEL_FULL_SCALE_CPS,0.6f,1.1f,0.25f};
@@ -217,8 +220,18 @@ static void wheel_feedback(uint32_t now) {
 #if ROBOT_WHEEL_MODE == 2
 #ifdef TREE_SINGLE
     tree_edges(now,elapsed,overflow);
+    if(overflow || elapsed>RC_WHEEL_MAX_SAMPLE_MS || wheel_cps[0] || wheel_cps[1] || wheel_cps[2] || wheel_cps[3])
+        wheels_quiet_at=0;
+    else if(!wheels_quiet_at)wheels_quiet_at=now;
 #endif
     if(!control.armed || control.estop) return;
+#ifdef TREE_SINGLE
+    if(tree.demo && tree.phase==DEPART){
+        for(unsigned i=0;i<4;i++)
+            wheel_pwm[i]=(MOTOR_ENABLE_MASK&(1u<<i))?control.output[motor_sides[i]]:0;
+        return;
+    }
+#endif
     for(unsigned i=0;i<4;++i) {
         int16_t request=control.output[motor_sides[i]];
         if(!(MOTOR_ENABLE_MASK&(1u<<i)) || !request) continue;
@@ -484,8 +497,17 @@ void robot_control_poll(void) {
 #endif
 #if ROBOT_HAS_UPPER_ACTUATORS
 #ifdef TREE_SINGLE
+                if(frame.type==RC_WHEEL_RESET){
+                    if(!frame.left && !frame.right &&
+                       rc_wheel_fault_reset(&control,wheels_quiet_at && now-wheels_quiet_at>=300u,
+                         tree_active() || applied_test || spray.pump || spray.slide_delta || spray.servo_pending ||
+                         (spray.state!=SPRAY_OFF && spray.state!=SPRAY_FAULT) || slide_pulses.active || servo_uart_active,
+                         &wheel_fault,wheel_pid,wheel_pwm))
+                        wheel_reset_ack=frame.seq;
+                    continue;
+                }
                 if(tree_active()) {tree_receive(&frame,now);continue;}
-                if(frame.type==RC_TREE_JOB || (frame.type==RC_SPRAY && (frame.left==RC_TREE_DRY || frame.left==RC_TREE_WET))){
+                if(frame.type==RC_TREE_JOB || frame.type==RC_TREE_DEMO_JOB || (frame.type==RC_SPRAY && (frame.left==RC_TREE_DRY || frame.left==RC_TREE_WET))){
                     if(!control.estop && !control.armed && !control.test_mode && !applied_test &&
                        spray.state==SPRAY_CALIBRATE && (int16_t)(frame.seq-spray.last_command)>0)
                         tree_begin(&frame,now);
@@ -655,6 +677,9 @@ void robot_control_poll(void) {
                 frame.left=wheel_cps[first];frame.right=wheel_cps[first+1];
             } else {
                 frame.type=RC_STATUS_ENCODER_MODE;
+#if ROBOT_WHEEL_MODE == 2
+                frame.seq=wheel_reset_ack;
+#endif
                 frame.left=ROBOT_WHEEL_MODE;frame.right=wheel_fault;
             }
             rc_encode(raw,&frame);

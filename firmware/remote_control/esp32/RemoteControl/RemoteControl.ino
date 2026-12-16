@@ -64,6 +64,7 @@ static uint32_t actuatorRequests=0,actuatorForwards=0;
 static int16_t wheelSpeed[4]={};
 static uint32_t wheelSpeedAt[2]={},wheelModeAt=0;
 static uint8_t wheelMode=0,wheelFault=0;
+static uint16_t wheelResetAck=0;
 static bool wheelModeSeen=false;
 static const char *lastControlStop="none";
 static void receiveSTM();
@@ -188,7 +189,7 @@ static String wheelStatusJSON() {
     if(mode && (uint32_t)(now-wheelSpeedAt[i/2u])<500u) body+=String(wheelSpeed[i]);
     else body+="null";
   }
-  return body+"]}";
+  return body+"],\"reset_seq\":"+String(wheelResetAck)+"}";
 }
 static String controlStatusJSON() {
   return String("{\"online\":")+(mcuLive()?"true":"false")+
@@ -259,6 +260,19 @@ void setup() {
     server.sendHeader("Cache-Control","no-store");
     server.send_P(200,"text/css; charset=utf-8",(const char *)BENCH_CSS,sizeof BENCH_CSS);
   });
+  server.on("/api/wheel/reset",HTTP_POST,[](){
+    if(server.header("X-Tree-Bench")!="1"){reply(403,"{}");return;}
+    if(!mcuLive() || !wheelModeSeen || millis()-wheelModeAt>=600u || otaLocked || mcuEstop ||
+       token || mcuArmed || mcuLeft || mcuRight || mcuUpperMask || testBusy() ||
+       sprayToken || sprayMaintenanceBlocked()
+#ifdef TREE_CAMERA_STM32_HUB
+       || cloudControlActive()
+#endif
+      ){reply(409,"{}");return;}
+    if((uint16_t)(txSeq+1u)==0)++txSeq;
+    const uint16_t seq=sendFrame(RC_WHEEL_RESET);
+    reply(202,String("{\"seq\":")+String(seq)+"}");
+  });
   server.on("/api/arm",HTTP_POST,handleArm);
   server.on("/api/drive",HTTP_POST,handleDrive);
   server.on("/api/mixer",HTTP_POST,[](){
@@ -327,7 +341,7 @@ static void receiveSTM() {
     }
     if(f.type==RC_STATUS_ENCODER_MODE && f.left>=RC_WHEEL_OFF && f.left<=RC_WHEEL_CLOSED_LOOP &&
        f.right>=0 && f.right<=15) {
-      wheelMode=(uint8_t)f.left;wheelFault=(uint8_t)f.right;wheelModeAt=millis();wheelModeSeen=true;
+      wheelResetAck=f.seq;wheelMode=(uint8_t)f.left;wheelFault=(uint8_t)f.right;wheelModeAt=millis();wheelModeSeen=true;
     }
 #ifdef TREE_CAMERA_STM32_HUB
     if(f.type==STM32_IAP_STATUS && (f.left==1 || f.left==2) && (f.right>>8)==STM32_OTA_VERSION) {

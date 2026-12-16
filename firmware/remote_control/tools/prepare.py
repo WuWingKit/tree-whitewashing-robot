@@ -1,6 +1,6 @@
 """Prepare the checked-in Keil project and optionally the ESP32 sketch.
 
-Python 3, standard library only. Does not modify any original hardware material.
+Python 3. Install zopfli for compact ESP32 web assets.
 """
 from pathlib import Path
 import argparse
@@ -14,6 +14,12 @@ import io
 import gzip
 from urllib.request import urlopen
 import xml.etree.ElementTree as ET
+
+def web_gzip(content):
+    # Same gzip wire format and original bytes; only the build-time encoding
+    # changes. The current all-feature image needs the smaller representation.
+    from zopfli.gzip import compress
+    return compress(content, numiterations=15)
 
 ROOT = Path(__file__).resolve().parents[1]
 HAL_NAMES = ["stm32f4xx_hal", "stm32f4xx_hal_cortex", "stm32f4xx_hal_gpio",
@@ -174,10 +180,10 @@ def prepare_sketch():
     declarations = ["#pragma once", "#include <pgmspace.h>"]
     for symbol, asset in {"WEB_UI": "index.html", "CAMERA_PREVIEW_JS": "camera-preview.js",
                           "VISION_PREVIEW_JS": "vision-preview.js"}.items():
-        packed = gzip.compress((sketch/asset).read_bytes(), mtime=0)
+        packed = web_gzip((sketch/asset).read_bytes())
         declarations.append(f'static const uint8_t {symbol}[] PROGMEM={{'+','.join(str(v) for v in packed)+'};')
     (sketch/"web_ui.h").write_text("\n".join(declarations)+"\n", encoding="utf-8")
-    packed = gzip.compress((sketch/"ota.html").read_bytes(), mtime=0)
+    packed = web_gzip((sketch/"ota.html").read_bytes())
     (sketch/"ota_ui.h").write_text('#pragma once\n#include <pgmspace.h>\nstatic const uint8_t OTA_UI[] PROGMEM={'+','.join(map(str,packed))+'};\n',encoding="utf-8")
     bench = ROOT.parents[1] / "software/spray_bench"
     declarations = ["#pragma once", "#include <pgmspace.h>"]
@@ -188,7 +194,7 @@ def prepare_sketch():
         content = asset.read_bytes()
         if symbol in ("BENCH_HTML", "LIMITS_HTML"):
             content = content.replace(b'<html lang="zh-CN">', b'<html lang="zh-CN" data-vehicle="true">', 1)
-        packed = gzip.compress(content, mtime=0)
+        packed = web_gzip(content)
         declarations.append(f'static const uint8_t {symbol}[] PROGMEM={{'+','.join(str(v) for v in packed)+'};')
     (sketch / "bench_ui.h").write_text("\n".join(declarations) + "\n", encoding="utf-8")
     credentials=ROOT/"esp32/ota_access.json"
