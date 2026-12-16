@@ -9,18 +9,26 @@
   "work_tof_max_mm": 138,
   "normal_mode_preserved": true,
   "wheel_reset_arms_vehicle": false,
-  "ota_confirmed": [],
+  "ota_confirmed": [
+    "stm32",
+    "esp32"
+  ],
   "esp32": {
     "target": "tree-robot-esp32s3",
     "version": "0.7.67-video-demo",
     "size": 1309632,
     "sha256": "ea360c24f92bd6e79b9e4535fc594bd2532bffe8f20e288a287e7d1eecfd4fe8",
-    "file": "app.bin"
+    "file": "app.bin",
+    "stm32_slot_after": 2,
+    "stm32_generation_after": 16
   },
   "stm32": {
     "size": 95636,
-    "sha256": "45e7c950310eeda7456d78b6196a7fe3e441ead4b508d993c1d51d4bbc66f626"
+    "sha256": "45e7c950310eeda7456d78b6196a7fe3e441ead4b508d993c1d51d4bbc66f626",
+    "stm32_slot_after": 2,
+    "stm32_generation_after": 16
   },
   "motion_test": false,
-  "server_deployed": false
+  "server_deployed": false,
+  "source_commit": "5c6381401942a454c5c4b35c5cbd9aad0de73165"
 }

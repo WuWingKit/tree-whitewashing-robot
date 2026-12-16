@@ -1,6 +1,6 @@
 # Tree Whitewashing Robot
 
-**[0.7.67-video-demo](firmware/remote_control/releases/v0.7.67/README.md)** LAN single-tree page defaults to a video demo: preserve stationary localization/coating, then drive forward for one second after claw opening. Includes the stationary wheel-fault reset from 0.7.66. Normal mode remains available. See release notes for OTA and physical-test status.
+**[0.7.67-video-demo](firmware/remote_control/releases/v0.7.67/README.md)** LAN single-tree page defaults to a video demo: preserve stationary localization/coating, then drive forward for one second after claw opening. Includes the stationary wheel-fault reset from 0.7.66. Normal mode remains available. Both boards are confirmed via cloud OTA. Physical motion remains to be checked on site.
 
 **[0.7.65-tof-return](firmware/remote_control/releases/v0.7.65/README.md)** Work ToF accepts 118–138 mm. The vehicle stays parked during open-claw descent and confirms the lower limit before departure. See the release record for OTA status and test scope.
 

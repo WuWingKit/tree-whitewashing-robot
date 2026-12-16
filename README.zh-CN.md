@@ -1,6 +1,6 @@
 # 树木涂白机器人
 
-**[0.7.67-video-demo](firmware/remote_control/releases/v0.7.67/README.md)** 局域网单株页默认视频演示：保留静止定位和喷涂，开爪后前行 1 秒停车。包含 0.7.66 静止轮速故障复位，原普通模式仍可选择。固件已编译，云端 OTA 尚未全部确认；勿将本次源码发布视为实车更新成功。
+**[0.7.67-video-demo](firmware/remote_control/releases/v0.7.67/README.md)** 局域网单株页默认视频演示：保留静止定位和喷涂，开爪后前行 1 秒停车。包含 0.7.66 静止轮速故障复位，原普通模式仍可选择。双板均已通过云端 OTA 确认。
 
 **[0.7.65-tof-return](firmware/remote_control/releases/v0.7.65/README.md)** 工作 ToF 接受 118～138 mm。开爪后先停车回到底部，确认下限再离场。双板均经云端 OTA 确认。
 
