@@ -1,18 +1,25 @@
 {
   "version": "0.7.70-visual-trim",
   "source_base": "ac863be672026202277e32a6df33a0220033d504",
-  "installed": false,
-  "ota_confirmed": [],
+  "installed": true,
+  "ota_confirmed": [
+    "stm32",
+    "esp32"
+  ],
   "esp32": {
     "target": "tree-robot-esp32s3",
     "version": "0.7.70-visual-trim",
     "size": 1310672,
     "sha256": "67a2275a6293719c6080a6588ede4834a0718605f7dce7ea239031e2bd3e6ef8",
-    "file": "app.bin"
+    "file": "app.bin",
+    "stm32_slot_after": 2,
+    "stm32_generation_after": 18
   },
   "stm32": {
     "size": 98176,
-    "sha256": "7f199e89fa473b64bc759b0b40f6d478af5640a631917b999c794a17d3586082"
+    "sha256": "7f199e89fa473b64bc759b0b40f6d478af5640a631917b999c794a17d3586082",
+    "stm32_slot_after": 2,
+    "stm32_generation_after": 18
   },
   "motion_test": false,
   "server_deployed": false,
@@ -51,5 +58,6 @@
     "tests/test_ota_feedback.cpp": "ff2400fd5ccad20919d2d2d55850dd8f780ab6761101026f776b84062fafe205",
     "tools/test_core.py": "9aa3b31231da9cf58c301f9b67033d3b9fa29a5e9ce4c1b6d4e3bf1c7da93cae",
     "software/spray_bench/single.html": "9c139b512128bdbff0795eacebf06c02a72cbd1c131f6f43fd33177d02fc1f63"
-  }
+  },
+  "source_commit": "1b3eca2d1cef41cbf3acefed09f50bb4e4e4b634"
 }

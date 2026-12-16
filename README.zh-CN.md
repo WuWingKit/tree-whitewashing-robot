@@ -1,6 +1,6 @@
 # 树木涂白机器人
 
-**[0.7.70-visual-trim](firmware/remote_control/releases/v0.7.70/README.md)** 回位未对中时自动前后短点动微调，停稳读取新画面，进入 ±3% 后继续原作业。保留原演示设置和联网修复。代码已编译与测试，双板升级尚未全部确认。
+**[0.7.70-visual-trim](firmware/remote_control/releases/v0.7.70/README.md)** 回位未对中时自动前后短点动微调，停稳读取新画面，进入 ±3% 后继续原作业。保留原演示设置和联网修复。双板均已通过云端 OTA 确认。
 
 **[0.7.69-ota-recovery](firmware/remote_control/releases/v0.7.69/README.md)** 修复 OTA 任务时序与下载后的停止状态刷新，保留 0.7.68 全部可调演示控制。ESP32 USB 写入并读回校验通过，STM32 云端 OTA 已确认。
 
