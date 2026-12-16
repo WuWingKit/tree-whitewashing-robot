@@ -55,8 +55,11 @@ static void socketLoop(esp_transport_handle_t ws,uint32_t epoch) {
         period=interval;
         usingWs.store(true);
         lastPollHttp.store(200);
+        const bool maintenance=cJSON_HasObjectItem(root,"ota");
         acceptReply(root,epoch,sampled,sampled-sent[received++%8]);
         cJSON_Delete(root);
+        // Give the OTA downloader the command task's TLS memory and socket.
+        if(maintenance)break;
     }
 }
 

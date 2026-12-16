@@ -1,0 +1,47 @@
+{
+  "version": "0.7.69-ota-recovery",
+  "source_base": "b9852f053bbb86ef863486ae32a2d02d3e05858d",
+  "installed": true,
+  "update_methods": {
+    "esp32": "USB",
+    "stm32": "cloud-OTA"
+  },
+  "esp32_cloud_ota_retest": false,
+  "esp32": {
+    "target": "tree-robot-esp32s3",
+    "version": "0.7.69-ota-recovery",
+    "size": 1310624,
+    "sha256": "db4462ef10cc14bc85075a334d1ff72aaecb8e5522ea9eb3cfdfd978bef19d78",
+    "file": "app.bin",
+    "stm32_slot_after": 2,
+    "stm32_generation_after": 16
+  },
+  "stm32": {
+    "size": 97192,
+    "sha256": "12ef8f612b6e4beca4759804092a81de24689b47492b5863245f0c2ae2573c58",
+    "stm32_slot_after": 1,
+    "stm32_generation_after": 17
+  },
+  "motion_test": false,
+  "server_deployed": false,
+  "network_config_changed": false,
+  "source_sha256": {
+    "stm32/App/main.c": "c081f379bffd80bea33d09f065f897d97040849d0b0e122cf6506b4b7278059d",
+    "stm32/App/single_tree.h": "c9bae54c96a788caeaaa0e9c61b3e1a7610341a82d40d14e638569e933f7dab1",
+    "common/rc_protocol.h": "45509a8bccc9c1df5c8e6d55c205a08c2ea8ecadd2c61046cab729fc84e18c8d",
+    "common/rc_wheel_reset.h": "b40286bc3d30811af5644f5eb91c5c548387600eada85122ce6fd14274d6e060",
+    "tests/test_wheel_reset.c": "98a9404e427bccb5cee9ab2cdddcd9493c967f482c3111deca512fe0c72547f0",
+    "tests/test_single_tree.c": "e96d022e2ea018fd908a3045dccd618f6ba9cb75e0ce9e384cd6eb55de0ead50",
+    "esp32/RemoteControl/RemoteControl.ino": "0b0b14b986ad8d8a2bedcfbdd1ce63e162a2a3b3f2fc2c01aa3ecec4d6af75f4",
+    "esp32/RemoteControl/spray_support.h": "7986988d86320d285432e14a056033acf9ea3f0e9a5eb49a0477d5900d4c6d32",
+    "tools/prepare.py": "afaffb98bc365e48f41d8e6cb39d947c5847663d79d6fef0ac6736265b9d7a72",
+    "tools/build_integrated.py": "e51f9da9ac751afc5fba8662d1fb496184b96b2d522b1ba67f9026410aa5eaf5",
+    "esp32/idf/main/cloud_ota.h": "ece58f7001986cae3a38992753c5bf9af22c899bed94b280edcf0dbc28b4713c",
+    "esp32/idf/main/cloud_support.h": "139927544325a949491621ca898e4ab2b5a543a7bfad3aa5f5c7a1fd61ff9a11",
+    "esp32/idf/main/ota_feedback.h": "6bf72afcc389160c1b2887ab9ef719e0e77bdbc0e18d492a6648a5810490d4a1",
+    "esp32/idf/main/control_socket.h": "ea98fb999095c2f64b2243f9970cce4cae658c708c77c68296b7e066f1d2d761",
+    "tests/test_ota_feedback.cpp": "ff2400fd5ccad20919d2d2d55850dd8f780ab6761101026f776b84062fafe205",
+    "tools/test_core.py": "9aa3b31231da9cf58c301f9b67033d3b9fa29a5e9ce4c1b6d4e3bf1c7da93cae",
+    "software/spray_bench/single.html": "bc26a52d1e38f697306de31176860f55a953434ce0d4e5fb114861b13a278e73"
+  }
+}

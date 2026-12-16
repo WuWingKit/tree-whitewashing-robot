@@ -748,13 +748,13 @@ static bool cloudRelay() {
 static void cloudDiagnostic() {
     if (!cloud::baseUrl.length()) return;
     const bool connected=WiFi.status()==WL_CONNECTED;
-    Serial.printf("CLOUD wifi=%u ip=%s ntp=%u http=%d remote=%u bssid=%s channel=%d rssi=%d post=%d video=%d epoch=%lu wifi_reason=%u upload_resets=%lu sta_retries=%lu\n",
+    Serial.printf("CLOUD wifi=%u ip=%s ntp=%u http=%d remote=%u bssid=%s channel=%d rssi=%d post=%d video=%d epoch=%lu wifi_reason=%u upload_resets=%lu sta_retries=%lu ota=%lu/%lu/%u/%u\n",
       (unsigned)connected,connected?WiFi.localIP().toString().c_str():"-",
       (unsigned)(time(nullptr)>1700000000),connected?cloud::lastPollHttp.load():0,
       (unsigned)cloud::authorized,connected?WiFi.BSSIDstr().c_str():"-",connected?(int)WiFi.channel():0,
       connected?(int)WiFi.RSSI():0,cloud::lastTelemetryHttp.load(),cloud::lastFrameHttp.load(),
       (unsigned long)cloud::stationEpoch.load(),cloud::lastDisconnectReason.load(),
-      (unsigned long)cloud::uploadResets.load(),(unsigned long)cloud::staRetries);
+      (unsigned long)cloud::uploadResets.load(),(unsigned long)cloud::staRetries,(unsigned long)cloud::otaOffered,(unsigned long)cloud::otaTaken,cloud::otaGate,(unsigned)cloud::bootTrial);
 }
 
 static bool cloudOtaTrial() {return cloud::bootTrial;}

@@ -1,5 +1,7 @@
 # Tree Whitewashing Robot
 
+**[0.7.69-ota-recovery](firmware/remote_control/releases/v0.7.69/README.md)** Fix OTA offer timing and refresh complete stop reports after blocking operations. ESP32 USB read-back verified; matching STM32 cloud OTA confirmed. Includes all configurable video-demo controls from 0.7.68.
+
 **[0.7.68-video-controls](firmware/remote_control/releases/v0.7.68/README.md)** LAN single-tree video demo now supports configurable reverse/approach/departure time and PWM, separate preparation and filming-start buttons, and optional pump-on during coating. Original stationary and normal modes remain available. See release notes for OTA status.
 
 **[0.7.67-video-demo](firmware/remote_control/releases/v0.7.67/README.md)** LAN single-tree page defaults to a video demo: preserve stationary localization/coating, then drive forward for one second after claw opening. Includes the stationary wheel-fault reset from 0.7.66. Normal mode remains available. Both boards are confirmed via cloud OTA. Physical motion remains to be checked on site.

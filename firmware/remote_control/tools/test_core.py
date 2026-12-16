@@ -6,9 +6,11 @@ import subprocess
 from prepare import ROOT
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument("--cc", default="msvc");p.add_argument("--suite",choices=["core","ota","camera","spray","slide","wheel","brown","visual-center","camera-image","camera-access","tree-align","single-tree","mixer","wheel-reset"],default="core");a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument("--cc", default="msvc");p.add_argument("--suite",choices=["core","ota","camera","spray","slide","wheel","brown","visual-center","camera-image","camera-access","tree-align","single-tree","mixer","wheel-reset","ota-feedback"],default="core");a=p.parse_args()
     out=ROOT/"stm32/build/tests";out.mkdir(parents=True,exist_ok=True)
-    if a.suite == "wheel-reset":
+    if a.suite == "ota-feedback":
+        src=[ROOT/"tests/test_ota_feedback.cpp"]
+    elif a.suite == "wheel-reset":
         src=[ROOT/"tests/test_wheel_reset.c"]
     elif a.suite == "mixer":
         src=[ROOT/"tests/test_mixer.c",ROOT/"common/rc_control.c"]
@@ -47,7 +49,7 @@ def main():
             if '=' in line:
                 key,value=line.split('=',1);env[key]=value
         compiler=next((vs/"VC/Tools/MSVC").glob("*/bin/Hostx64/x64/cl.exe"))
-        cmd=[str(compiler),"/nologo","/W4","/WX","/std:c11","/TC","/I"+str(ROOT/"common")]+[str(s) for s in src]+["/Fe:"+str(exe)]
+        cmd=[str(compiler),"/nologo","/W4","/WX",("/std:c++17" if a.suite=="ota-feedback" else "/std:c11"),("/TP" if a.suite=="ota-feedback" else "/TC"),"/I"+str(ROOT/"common")]+[str(s) for s in src]+["/Fe:"+str(exe)]
     else:
         cmd=[a.cc,"-std=c99","-Wall","-Wextra","-Werror","-I",str(ROOT/"common")]+[str(s) for s in src]+["-o",str(exe)]
     subprocess.run(cmd,cwd=out,env=env,check=True)

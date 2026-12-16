@@ -64,7 +64,7 @@ def main():
     runpy.run_path(str(ROOT.parent/'board_profiles/generate.py'))['generate'](check=True)
     if not (args.uvc / 'uvc_host.c').is_file():
         p.error('Missing pinned usb_host_uvc source; see SOURCES.md')
-    from prepare import prepare_sketch
+    from prepare import prepare_sketch, web_content, web_gzip
     prepare_sketch()
     shutil.copytree(ROOT / 'esp32/idf', args.work, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns('build', 'sdkconfig', 'sdkconfig.old'))
@@ -83,7 +83,7 @@ def main():
     page = page.replace('本页用于摄像头和 ToF 联调。', '遥控请在原主页操作。本页用于摄像头和 ToF 联调。')
     if args.profile=='pcb_v2' and args.camera_topology=='stm32-hub':
         page = page.replace('<h2>测距 · 毫米</h2>', '<h2>测距 · 毫米</h2><p><a href="/tree-align/">ToF 纠偏预判</a></p>')
-    (args.work / 'main/index.html.gz').write_bytes(gzip.compress(page.encode('utf-8'), mtime=0))
+    (args.work / 'main/index.html.gz').write_bytes(web_gzip(web_content(page.encode('utf-8'),'.html')))
     uvc_component = args.work / 'components_local' / 'usb_host_uvc'
     prepare_uvc(args.uvc, uvc_component)
     env = os.environ.copy()

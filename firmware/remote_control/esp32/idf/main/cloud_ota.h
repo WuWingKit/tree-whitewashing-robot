@@ -1,3 +1,4 @@
+#include "ota_feedback.h"
 struct OtaJob {
     char id[33], sha[65];
     uint32_t size, received;
@@ -13,6 +14,8 @@ OtaTrial trial{};
 bool bootTrial=false;
 uint32_t cloudOtaCheckedAt=0;
 char finishedOta[33]={};
+uint32_t otaOffered=0,otaTaken=0;
+unsigned otaGate=0;
 
 bool lowerHex(const char *text, size_t length) {
     return text && strlen(text)==length &&
@@ -33,6 +36,7 @@ void takeOtaOffer(const cJSON *offer) {
     memcpy(job.id,id,sizeof job.id);memcpy(job.sha,hash,sizeof job.sha);
     job.size=(uint32_t)size;job.received=millis();job.stm32=stm32;
     xQueueOverwrite(otaOffers,&job);
+    ++otaOffered;
 }
 
 void readOtaTrial() {
@@ -62,9 +66,11 @@ int reportOta(const char *id,const char *phase,const char *error=nullptr) {
 }
 
 bool cloudOutputsStopped() {
-    receiveSTM();
-    return mcuLive() && !mcuArmed && !mcuEstop && !mcuLeft && !mcuRight &&
-           upperMaintenanceReady() && !testBusy();
+    return ota_refresh_stopped([](){return millis();},[](){sendFrame(RC_STOP);},[](){
+        receiveSTM();
+        return mcuLive() && !mcuArmed && !mcuEstop && !mcuLeft && !mcuRight &&
+               upperMaintenanceReady() && !testBusy();
+    },[](){delay(2);});
 }
 
 const char *writeOta(const OtaJob &job,const esp_partition_t *partition) {
@@ -164,8 +170,15 @@ void cloudOtaTick(uint32_t now) {
         return;
     }
     OtaJob offer{};
-    if(!otaFromCloud && otaOffers && xQueueReceive(otaOffers,&offer,0)==pdTRUE &&
-       strcmp(offer.id,finishedOta) && fresh(now,offer.received,1500) &&
+    const bool offered=!otaFromCloud && otaOffers && xQueueReceive(otaOffers,&offer,0)==pdTRUE;
+    if(offered){
+        ++otaTaken;
+        otaGate=(authorized?1:0)|(!otaLocked?2:0)|(!token?4:0)|(!lanPreviewActive()?8:0)|
+                (!applied.grant?16:0)|(!sprayMaintenanceBlocked()?32:0)|
+                (ota_offer_fresh([](){return millis();},offer.received)?64:0)|(strcmp(offer.id,finishedOta)?128:0);
+    }
+    if(offered &&
+       strcmp(offer.id,finishedOta) && ota_offer_fresh([](){return millis();},offer.received) &&
        authorized && !otaLocked && !token && !lanPreviewActive() && !applied.grant && !sprayMaintenanceBlocked()) {
         maintenanceJob=offer;
         otaFromCloud=otaLocked=true;otaPreparedAt=now;
