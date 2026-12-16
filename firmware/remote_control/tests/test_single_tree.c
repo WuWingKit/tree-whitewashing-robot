@@ -34,6 +34,7 @@ enum scenario { DRY, WET, NO_TAIL, LOST_LINK, REPEAT_IMAGE, MISSING_DEPTH, WHEEL
                 FROZEN_WORK, WRONG_TURN, BAD_DEPTH_UP, FRONT_ECHO_FIRST, BRIEF_BLANK, LATE_WORK_VIEW, LATE_RANGE, STOP_WET, BLOCKED_EXIT, EDGE_START, SLOW_CAMERA, BLIND_COATING, LATE_PARKED, OLD_PARKED, SEEK_DARK, STALE_FRONT, EARLY_FRONT, NEAR_FINAL, UNSTABLE_RANGE, EMPTY_WORK, LOST_TRANSFER, FRONT_DRY, MAX_RIGHT, MAX_LEFT, GAP_FRONT, GAP_WORK, FREEZE_MOVING, GAP_DISCONNECT, GAP_BAD_TARGET, GAP_WRONG_CAMERA };
 static int custom_hz,custom_pct;
 static bool delayed_release,contact_on_return,early_return;
+static int16_t normal_depth=128;
 static void run(enum scenario s,int travel){
     const bool route=s>=FRONT_OK, dry=s==DRY || s==FRONT_DRY;
     bool turned=false,slowed=false,measured=false;
@@ -92,17 +93,23 @@ static void run(enum scenario s,int travel){
             if((s!=REPEAT_RANGE || tree.phase!=VERIFY) && !(s==BLIND_COATING && tree.phase>=COATING && tree.phase<=PARKING))
                 tree_read(0,s==MISSING_DEPTH || (s==BAD_DEPTH_UP && spray.pump) ||
                        (s==LATE_RANGE && tree.phase==VERIFY && tick-tree.since<1650u)?141:
-                       s==NEAR_FINAL && tree.phase==VERIFY?108:117,
+                       s==NEAR_FINAL && tree.phase==VERIFY?108:normal_depth,
                        route && tree.phase>=FRONT && d<175?7:0,seq,tick);
             bool seen=route && tree.phase>=FRONT && s!=NO_FRONT && s!=NO_EDGE &&
                       d>=(s==EARLY_FRONT?12u:100u) && d<146;
             if((s==BLIND_COATING && spray.pump) || (s==BLOCKED_EXIT && tree.phase==COATING))seen=true;
             tree_read(1,s==UNSTABLE_RANGE?(seq%2?201:189):s==MAX_RIGHT?204:s==MAX_LEFT?186:s==EXCESS?210:s==NEAR?189:(s==FAR || s==WRONG_TURN)?201:195,
                       s==BAD_BUS?256:seen?0:7,seq,tick);
+            if(s==BLOCKED_EXIT && tree.phase==COATING && (spray.state==SPRAY_OPEN_TOP || spray.state==SPRAY_RETURN)){
+                tree_read(1,54,0,seq,tick);
+                tree_read(2,249,0,seq,tick);
+            }
             bool hit=tree.phase>=DEPART && tree.phase<=PARKING && d>=65 && d<154 && s!=NO_TAIL;
             if(s==EARLY_HIT && tree.phase==DEPART)hit=true;
             if(s==TAIL_DROPOUT && (tree.phase==PASSING || tree.phase==PARKING))hit=false;
             if(s!=REPEAT_REAR || (tree.phase!=PASSING && tree.phase!=PARKING))tree_read(2,hit?195:-1,hit?0:7,seq,tick);
+            if(s==BLOCKED_EXIT && tree.phase==COATING && (spray.state==SPRAY_OPEN_TOP || spray.state==SPRAY_RETURN))
+                probe[2]=(tree_range_t){seq,249,0,tick,true};
         }
         if(!(tick%50u)){
             const int16_t error=s==OVERSHOOT?100:(d<9?-160:0);
@@ -178,6 +185,7 @@ static void run(enum scenario s,int travel){
         }
         if(tree.phase==PARKING && spray.state==SPRAY_RETURN)park_before_low=true;
         if(tree.phase==COATING)assert(s!=MISSING_DEPTH && s!=OVERSHOOT && s!=REPEAT_RANGE);
+        if(spray.state==SPRAY_RETURN)assert(!control.armed && !control.output[0] && !control.output[1]);
         if(tree.phase==MEASURE)measured=true;
         last=tree_mm();
     }
@@ -190,10 +198,10 @@ static void run(enum scenario s,int travel){
     }
     if(s==STUCK_LOW)assert(tree.error==T_BASE);
     if(s==LOST_LOW)assert(tree.error==T_RETURN_LOW);
-    if(s==FRONT_ECHO_FIRST || s==BRIEF_BLANK || s==LATE_WORK_VIEW || s==LATE_RANGE || s==TAIL_DROPOUT || s==REPEAT_REAR || s==BAD_DEPTH_UP || s==EDGE_START || s==SLOW_CAMERA || s==BLIND_COATING || s==LATE_PARKED || s==SEEK_DARK || s==GAP_FRONT || s==GAP_WORK || s==WET || dry || s==FRONT_OK || s==NEAR || s==FAR || s==MAX_LEFT || s==MAX_RIGHT){
+    if(s==BLOCKED_EXIT || s==FRONT_ECHO_FIRST || s==BRIEF_BLANK || s==LATE_WORK_VIEW || s==LATE_RANGE || s==TAIL_DROPOUT || s==REPEAT_REAR || s==BAD_DEPTH_UP || s==EDGE_START || s==SLOW_CAMERA || s==BLIND_COATING || s==LATE_PARKED || s==SEEK_DARK || s==GAP_FRONT || s==GAP_WORK || s==WET || dry || s==FRONT_OK || s==NEAR || s==FAR || s==MAX_LEFT || s==MAX_RIGHT){
         if(route)assert(measured && (slowed || s==FRONT_ECHO_FIRST) && turned==(s==NEAR || s==FAR || s==MAX_LEFT || s==MAX_RIGHT));
-        assert(tree.phase==COMPLETE && moved && wet==!dry && overlap && last>=65 && last<70);
-        assert(park_before_low==(high_water>3*spray.hz));
+        assert(tree.phase==COMPLETE && moved && wet==!dry && !overlap && last>=65 && last<70);
+        assert(!park_before_low);
         assert(high_water==travel*(custom_hz?custom_pct:100)/100);
         assert(spray.stored.work_percent==100 && spray.work_percent==100);
         assert(spray.position==0 && spray.state==SPRAY_OFF);
@@ -206,12 +214,15 @@ static void run(enum scenario s,int travel){
         if(s==BAD_HANDOFF || s==LOST_TRANSFER || s==EMPTY_WORK || s==GAP_BAD_TARGET || s==GAP_WRONG_CAMERA)
             assert(tree.error==T_CAMERA);
         if(s==STOP_WET)assert(wet && tree.error==T_STOP);
-        if(s==BLOCKED_EXIT)assert(wet && tree.error==T_RANGE);
         if(s==OLD_PARKED)assert(!wet && tree.error==T_FRAME_EXPIRED);
         if(s==EARLY_HIT || s==NO_TAIL)assert(tree.error==T_TAIL);
     }
 }
 int main(void){
+    assert(TREE_WORK_TOF_MIN_MM==118 && TREE_WORK_TOF_MAX_MM==138);
+    normal_depth=118;run(DRY,9000);
+    normal_depth=138;run(DRY,9000);
+    normal_depth=128;
     setvbuf(stdout,NULL,_IONBF,0);for(int s=DRY;s<=GAP_WRONG_CAMERA;s++)run((enum scenario)s,9000);
     delayed_release=contact_on_return=true;
     run(WET,9000);

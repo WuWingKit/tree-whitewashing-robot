@@ -142,7 +142,7 @@ function plan(){
  $('plan').textContent=(pump?'带液':'空跑')+' · '+pct+'% · '+(span>0&&hz>=200&&hz<=7200?
  span+' 脉冲 · 单程至少 '+(span/hz).toFixed(1)+' 秒（不含加速及等待）':'请确认行程与频率');
  $('flow').textContent=($('route').value==='front'?'前摄进场 → 减速 → 前侧停车测距 → 切换相机与纠偏 → ':'')+
- '停稳取像 + 测距 114–123 mm → 锁定合爪 → '+(pump?'开泵上升 → 顶部关泵':'无水上升')+' → 开爪 → 回降并前行 → 后侧见管停车 → 确认回底';
+ '停稳取像 + 测距 118–138 mm → 锁定合爪 → '+(pump?'开泵上升 → 顶部关泵':'无水上升')+' → 开爪 → 停车回降到底后前行 → 后侧见管停车 → 确认回底';
 }
 for(const k of ['speed','pct','wet','route'])$(k).oninput=plan;
 function mount(){

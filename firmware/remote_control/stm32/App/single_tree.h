@@ -1,6 +1,8 @@
 /* Supervised single right-side trunk, calibrated 25 mm target. */
 #pragma once
 #include "rc_tree_align_preview.h"
+#define TREE_WORK_TOF_MIN_MM 118
+#define TREE_WORK_TOF_MAX_MM 138
 enum tree_phase { IDLE, OPENING, OBSERVE, CREEP, VERIFY, COATING,
                   DEPART, PASSING, PARKING, COMPLETE, ABORTED, FRONT, SEEK, MEASURE, TRANSFER };
 enum tree_error { T_OK, T_PRECHECK, T_LINK, T_WHEEL, T_RANGE, T_CAMERA, T_MISSED,
@@ -284,7 +286,7 @@ static void tree_ingress(uint32_t now,unsigned d,uint32_t elapsed) {
         }
         if(tree.offset>=-65){tree_abort(T_CORRECTION,now);return;}
     }
-    if(!probe[0].status && probe[0].mm<=123 && tree.offset==998){
+    if(!probe[0].status && probe[0].mm<=TREE_WORK_TOF_MAX_MM && tree.offset==998){
         tree_brake(now);
         if(echo || (tree.shift && s<84) || tree_abs(diff)>7){tree_abort(T_CORRECTION,now);return;}
         tree.station=(uint16_t)d;tree_phase_set(OBSERVE,now);return;
@@ -322,7 +324,7 @@ static void tree_tick(uint32_t now) {
         tree_abort(T_START_LOW,now);return;
     }
     if((tree.phase<=VERIFY || ingress) && ((!ingress && !empty_side(1)) || !empty_side(2) ||
-       (!probe[0].status && probe[0].mm<114))){tree_abort(T_DEPTH,now);return;}
+       (!probe[0].status && probe[0].mm<TREE_WORK_TOF_MIN_MM))){tree_abort(T_DEPTH,now);return;}
     if(ingress){tree_ingress(now,d,elapsed);return;}
     if(tree.phase<=VERIFY && (now-tree.start>(tree.route?100000u:25000u) || d>tree.station+85u)){tree_abort(T_TIMEOUT,now);return;}
     if(tree.phase==OPENING) {
@@ -357,7 +359,7 @@ static void tree_tick(uint32_t now) {
         }
         /* Collect range independently of image rate. A repeated range cannot
          * qualify. Discard a lock if a new, contradictory observation arrives. */
-        const bool depth=!probe[0].status && probe[0].mm>=114 && probe[0].mm<=123;
+        const bool depth=!probe[0].status && probe[0].mm>=TREE_WORK_TOF_MIN_MM && probe[0].mm<=TREE_WORK_TOF_MAX_MM;
         if(probe[0].seq!=tree.range_seq){
             tree.range_seq=probe[0].seq;
             tree.ranges=depth?tree.ranges+1u:0;
@@ -409,12 +411,19 @@ static void tree_tick(uint32_t now) {
         tree_abort(returning && spray.reason==SPRAY_STOP_LIMIT?T_LOW_EARLY:T_SPRAY,now);return;
     }
     if(tree.phase==COATING) {
-        if(spray.state!=SPRAY_RETURN)return;
+        /* The opened claw crosses the side ToF beams. Remain parked
+         * throughout descent and do not apply exit-clearance gates here.
+         * Departure starts only after the physical lower contact is stable. */
+        if(spray.state!=SPRAY_RETURN && spray.state!=SPRAY_DONE)return;
         if(!tree.released || spray.servo_pending || spray.servo!=spray.opened || servo_last_sent!=spray.opened || spray.pump){
             tree_abort(T_SPRAY,now);return;
         }
-        /* Before driving again demand live, clear side sensors. */
-        if(!tree_probes(now) || !empty_side(1) || !empty_side(2)){tree_abort(T_RANGE,now);return;}
+        if(spray.state!=SPRAY_DONE)return;
+        if(!tree.done_at)tree.done_at=now;
+        if(!bottom(flags)){
+            if(now-tree.done_at>300u)tree_abort(T_RETURN_LOW,now);
+            return;
+        }
         for(unsigned j=0;j<4;j++)tree.travel[j]=0;
         tree.depart_at=now;tree_phase_set(DEPART,now);tree.range_seq=probe[2].seq;return;
     }
@@ -441,6 +450,7 @@ static void tree_tick(uint32_t now) {
         return;
     }
     if(d>=155u || now-tree.depart_at>13000u){tree_abort(T_TAIL,now);return;}
+    if(elapsed<350u)return;
     if(!empty_side(1)){tree_abort(T_RANGE,now);return;}
     if(tree.range_seq!=probe[2].seq){
         tree.range_seq=probe[2].seq;

@@ -1,0 +1,28 @@
+{
+  "version": "0.7.65-tof-return",
+  "source_base": "ff3bb3fb15ded38f4b41bb5e97fdda998c94aa9f",
+  "work_tof_min_mm": 118,
+  "work_tof_max_mm": 138,
+  "return_while_parked": true,
+  "ota_confirmed": [
+    "esp32",
+    "stm32"
+  ],
+  "esp32": {
+    "target": "tree-robot-esp32s3",
+    "version": "0.7.65-tof-return",
+    "size": 1309632,
+    "sha256": "803a01088e4b7f50d91df05356a1fb558738def361614a85199352badaa3c3ad",
+    "file": "app.bin",
+    "stm32_slot_after": 2,
+    "stm32_generation_after": 14
+  },
+  "stm32": {
+    "size": 94372,
+    "sha256": "45d80d518b4a560f408ae630aa23e729295a8de9a755299f57dfae09d36110ef",
+    "stm32_slot_after": 2,
+    "stm32_generation_after": 14
+  },
+  "motion_test": false,
+  "server_deployed": false
+}
