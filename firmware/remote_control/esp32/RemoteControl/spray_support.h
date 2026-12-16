@@ -70,9 +70,9 @@ static bool treeCameraRelay() {
     }
     brown_vision_stats_t v{};brown_vision_stats(&v);
     const uint32_t now=millis();
-    treeVisual=treeObservation(v,now,phase==4);
+    treeVisual=treeObservation(v,now,phase==4 || phase==19);
     uint8_t kind=RC_TREE_FRAME;
-    if(phase==4)kind=RC_TREE_PARKED;
+    if(phase==4 || phase==19)kind=RC_TREE_PARKED;
     else if(now-v.source_at_ms>=RC_VISUAL_CENTER_FRESH_MS)kind=RC_TREE_SLOW;
     sendFrame(kind,treeVisual,(int16_t)v.last_frame);
     return true;
@@ -124,8 +124,8 @@ static void spraySnapshot(const rc_frame_t &frame) {
 #ifdef TREE_CAMERA_STM32_HUB
         // Start a new capture window only on entry to a stationary check.
         if(treeOwner && (((frame.left&255)==4 && ((treeFlags&255)!=4 || treeDistance!=(uint16_t)frame.right)) ||
-                          ((frame.left&255)==17 && (treeFlags&255)!=17)))
-            treeCameraAt=millis();
+                          (((frame.left&255)==17 || (frame.left&255)==19) && (treeFlags&255)!=(frame.left&255))))
+            treeCameraAt=millis()+((frame.left&255)==19?250u:0u);
 #endif
         treeAt=millis();treeSeen=true;treeFlags=(uint16_t)frame.left;
         treeDistance=(uint16_t)frame.right;treeRoll=frame.seq;

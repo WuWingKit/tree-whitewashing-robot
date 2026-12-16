@@ -69,7 +69,7 @@ footer button:not(:disabled):hover{background:#27765d}footer #halt:not(:disabled
 <div class="motion-card"><strong>② 前进回到作业位</strong><label>最长时间（秒）<input id="approachSec" type="number" min="0.1" max="10" step="0.1" value="3"></label><label>PWM（%）<input id="approachPwm" type="number" min="1" max="60" step="1" value="20"></label></div>
 <div class="motion-card"><strong>③ 作业后前进驶离</strong><label>时间（秒）<input id="exitSec" type="number" min="0" max="10" step="0.1" value="1"></label><label>PWM（%）<input id="exitPwm" type="number" min="1" max="60" step="1" value="20"></label></div>
 </div>
-<p class="hint">前进回位以相机对中停车，时间为最长运行时长。倒车与驶离按时间运行，0 秒可跳过；实际距离随 PWM、电量和地面变化。点击按钮只执行动作，视频请用手机拍摄。</p>
+<p class="hint">回位自动前后微调至 ±3% 后作业，最多12次/25秒。回位时间为粗调上限；倒车、驶离0秒可跳过。时间不代表固定距离，视频用手机拍摄。</p>
 <button id="resetWheel" disabled>复位轮速故障（不行驶）</button>
 <p id="plan"></p><div id="flow"></div><p id="block"></p>
 <label><input type="checkbox" id="safe"> 已核对方向、开爪间隙、净空与急停</label><p>
@@ -79,8 +79,8 @@ footer button:not(:disabled):hover{background:#27765d}footer #halt:not(:disabled
 <script src="/vision-preview.js"></script>
 <script>
 const $=id=>document.getElementById(id),sleep=t=>new Promise(r=>setTimeout(r,t));
-const phases=['待机','张开环臂','等待停车稳定','定距前移','停车定位','合爪与上升','开爪回落并驶离','车尾已见管，正在停车','已停车，等待回底','单株完成','任务中止','前摄跟踪','减速等待前侧测距','停车复测，切换作业相机','差速调整与接近','倒车准备中','已准备，等待开始拍摄演示','前进回到作业位置'];
-const faults=['','检查标定、下限和两侧净空','板间失联','轮速异常','检查测距或侧方障碍','目标丢失或不明确','已越过中心，请复位','作业距离不符','检查台架故障','车尾未在预定区间见管，请检查位置','超出寻树范围','停止指令或监护中断','上升后下限仍未释放，检查开关或滑台','超出纠偏范围或未回正，重新摆位','识别帧持续过期，已停车，请检查相机','回程结束未确认下限，请核对回底','下限提前触发，检查行程与开关','离底过早或下限信号变化','前进未在设定时间内对中或准备等待超时，已停车'];
+const phases=['待机','张开环臂','等待停车稳定','定距前移','停车定位','合爪与上升','开爪回落并驶离','车尾已见管，正在停车','已停车，等待回底','单株完成','任务中止','前摄跟踪','减速等待前侧测距','停车复测，切换作业相机','差速调整与接近','倒车准备中','已准备，等待开始拍摄演示','前进回到作业位置','低速前后微调','停稳取像，检查对中'];
+const faults=['','检查标定、下限和两侧净空','板间失联','轮速异常','检查测距或侧方障碍','目标丢失或不明确','已越过中心，请复位','作业距离不符','检查台架故障','车尾未在预定区间见管，请检查位置','超出寻树范围','停止指令或监护中断','上升后下限仍未释放，检查开关或滑台','微调未收敛或超出纠偏范围，请核对方向与PWM','识别帧持续过期，已停车，请检查相机','回程结束未确认下限，请核对回底','下限提前触发，检查行程与开关','离底过早或下限信号变化','准备等待超时，已停车'];
 $('route').onchange=()=>{if($('demo').checked)$('route').value='work';$('guide').textContent=$('route').value==='work'?'右侧棕色管须在作业相机左半幅，两条侧边清晰可见。':'车右前方放棕色管，前摄像头右半幅可见。前侧测距停车后自动切换作业相机。后侧测到即停。';return setupPreview()};
 let busy=false,stop=false,ref,last,lease=0,readyToRecord=false,resumeRequested=false,goUntil=0;
 const motionIds=['exitSec','exitPwm','backSec','backPwm','approachSec','approachPwm'];
@@ -255,7 +255,7 @@ function show(s){
   if(cam!==activeCamera)vision.present(null);
   activeCamera=cam;camera.follow(cam,lease);
  }
- const loc=[4,11,13,14,17].includes(p);
+ const loc=[4,11,13,14,17,18,19].includes(p);
  if(busy&&!checking&&$('video').checked){
   $('visionResult').setAttribute('data-aligned','false');
   $('visionResult').textContent=p>=5&&p<=8?'定位完成 · 按标定行程执行':phases[p];

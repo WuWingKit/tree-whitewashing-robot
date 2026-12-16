@@ -19,7 +19,7 @@ def web_gzip(content):
     # Same gzip wire format and original bytes; only the build-time encoding
     # changes. The current all-feature image needs the smaller representation.
     from zopfli.gzip import compress
-    return compress(content, numiterations=15)
+    return compress(content, numiterations=40)
 
 def web_content(content, suffix):
     # Strip JavaScript comments/whitespace with a JS-aware tokenizer. Source

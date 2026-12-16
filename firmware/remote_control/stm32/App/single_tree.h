@@ -6,7 +6,7 @@
 #define TREE_WORK_TOF_MIN_MM 118
 #define TREE_WORK_TOF_MAX_MM 138
 enum tree_phase { IDLE, OPENING, OBSERVE, CREEP, VERIFY, COATING,
-                  DEPART, PASSING, PARKING, COMPLETE, ABORTED, FRONT, SEEK, MEASURE, TRANSFER, DEMO_BACK, DEMO_READY, DEMO_APPROACH };
+                  DEPART, PASSING, PARKING, COMPLETE, ABORTED, FRONT, SEEK, MEASURE, TRANSFER, DEMO_BACK, DEMO_READY, DEMO_APPROACH, DEMO_TRIM, DEMO_TRIM_WAIT };
 enum tree_error { T_OK, T_PRECHECK, T_LINK, T_WHEEL, T_RANGE, T_CAMERA, T_MISSED,
                   T_DEPTH, T_SPRAY, T_TAIL, T_TIMEOUT, T_STOP, T_BASE, T_CORRECTION, T_FRAME_EXPIRED, T_RETURN_LOW, T_LOW_EARLY, T_START_LOW, T_DEMO_TIMEOUT };
 typedef struct {
@@ -28,7 +28,11 @@ static struct tree_session {
     rc_align_samples_t front_samples;
     uint32_t gap_at, edge_at;
     bool waiting, slow, edge_near;
-    uint16_t demo_ms[3],demo_pwm[3];
+    uint16_t demo_ms[3],demo_pwm[3],trim_ms;
+    uint32_t trim_at;
+    int16_t trim_pwm;
+    unsigned trim_count;
+    bool demo_return;
     bool route, acquired, demo, preparing;
     bool moving, released, have_frame, settled;
 } tree;
@@ -38,7 +42,7 @@ static bool tree_active(void);
 /* Three consecutive config frames belong to exactly one next start frame. */
 static struct {uint16_t ms[3],pwm[3],seq;uint32_t at;unsigned count;} demo_config;
 static bool tree_demo_openloop(void){return tree.demo &&
-    (tree.phase==DEPART || tree.phase==DEMO_BACK || tree.phase==DEMO_APPROACH);}
+    (tree.phase==DEPART || tree.phase==DEMO_BACK || tree.phase==DEMO_APPROACH || tree.phase==DEMO_TRIM);}
 static void tree_demo_config(const rc_frame_t *f,uint32_t now){
     const unsigned part=(unsigned)(f->type-RC_DEMO_EXIT);
     if(part>2)return;
@@ -52,7 +56,7 @@ static void tree_demo_config(const rc_frame_t *f,uint32_t now){
     demo_config.ms[part]=(uint16_t)f->left;demo_config.pwm[part]=(uint16_t)f->right;
     demo_config.seq=f->seq;demo_config.at=now;++demo_config.count;
 }
-static bool tree_active(void) {return (tree.phase>=OPENING && tree.phase<=PARKING) || (tree.phase>=FRONT && tree.phase<=DEMO_APPROACH);}
+static bool tree_active(void) {return (tree.phase>=OPENING && tree.phase<=PARKING) || (tree.phase>=FRONT && tree.phase<=DEMO_TRIM_WAIT);}
 static uint16_t tree_mm(void) {
     int32_t sum=0;
     for(unsigned j=0;j<4;j++) sum+=tree.travel[j];
@@ -86,7 +90,7 @@ static void tree_edges(uint32_t now,uint32_t elapsed,uint8_t overflow) {
     for(unsigned j=0;j<4;j++)roll_sum=(uint16_t)(roll_sum+wheel_last_edges(j));
     if(!tree_active())return;
     /* The bounded video departure is open loop. Counts remain telemetry. */
-    if(tree.demo && (tree_demo_openloop() || tree.phase==DEMO_READY || tree.phase==PASSING || tree.phase==PARKING)){
+    if(tree.demo && (tree_demo_openloop() || tree.phase==DEMO_READY || tree.phase==DEMO_TRIM_WAIT || tree.phase==PASSING || tree.phase==PARKING)){
         for(unsigned j=0;j<4;j++)tree.travel[j]+=wheel_last_edges(j);
         return;
     }
@@ -176,7 +180,7 @@ static void tree_receive(const rc_frame_t *f,uint32_t now) {
     if(f->type==RC_DEMO_GO){
         if(tree.phase==DEMO_READY && !f->left && !f->right && tree_quiet() &&
            (int16_t)(f->seq-tree.seq)>0 && now-tree.link<350u){
-            tree.seq=f->seq;tree.link=now;tree.have_frame=false;tree.offset=997;
+            tree.seq=f->seq;tree.link=now;tree.have_frame=false;tree.offset=997;tree.demo_return=true;
             for(unsigned j=0;j<4;j++)tree.travel[j]=0;
             tree_phase_set(DEMO_APPROACH,now);
         }
@@ -189,7 +193,7 @@ static void tree_receive(const rc_frame_t *f,uint32_t now) {
     if(tree.phase==DEMO_BACK || tree.phase==DEMO_READY)return;
     /* During the latched cycle packets only supervise the live link. */
     if((tree.phase>=COATING && tree.phase<=PARKING) || tree.phase==SEEK)return;
-    if((tree.phase==VERIFY)!=(f->type==RC_TREE_PARKED))return;
+    if((tree.phase==VERIFY || tree.phase==DEMO_TRIM_WAIT)!=(f->type==RC_TREE_PARKED))return;
     const bool front=tree.route && (tree.phase==OPENING || tree.phase==FRONT);
     int x=f->left;
     if(x==997){tree.offset=997;return;} /* live link, expired image */
@@ -218,6 +222,18 @@ static void tree_demo_drive(uint32_t now,int16_t pwm){
     }
     const rc_frame_t drive={RC_DRIVE,tree.seq,pwm,pwm};
     if(!rc_control_command(&control,&drive,now))tree_abort(T_WHEEL,now);
+}
+static void tree_trim_begin(uint32_t now){
+    tree_brake(now);
+    if(!tree.trim_at)tree.trim_at=now;
+    tree.have_frame=false;tree.offset=997;
+    tree_phase_set(DEMO_TRIM_WAIT,now);
+}
+static void tree_return_observe(uint32_t now){
+    tree_brake(now);
+    for(unsigned j=0;j<4;j++)tree.travel[j]=0;
+    tree.station=tree.before=0;tree.have_frame=false;tree.start=now;
+    tree_phase_set(OBSERVE,now);
 }
 static int16_t tree_request(int speed){
     int request=speed*tree.scale*RC_MAX_DUTY/(100*ROBOT_WHEEL_FULL_SCALE_CPS);
@@ -375,7 +391,7 @@ static void tree_tick(uint32_t now) {
     if(tree.moving && (spray.pump || spray.servo_pending || servo_last_sent!=spray.opened)){
         tree_abort(T_SPRAY,now);return;
     }
-    if(tree.demo && tree.phase>=DEMO_BACK && tree.phase<=DEMO_APPROACH){
+    if(tree.demo && tree.phase>=DEMO_BACK && tree.phase<=DEMO_TRIM_WAIT){
         if(!bottom(flags) || spray.pump || spray.servo_pending ||
            spray.servo!=spray.opened || servo_last_sent!=spray.opened){tree_abort(T_PRECHECK,now);return;}
         if(tree.phase==DEMO_READY){
@@ -389,15 +405,35 @@ static void tree_tick(uint32_t now) {
             if(elapsed>=350u)tree_demo_drive(now,(int16_t)-(int)tree.demo_pwm[1]);
             return;
         }
-        if(elapsed>=350u+tree.demo_ms[2]){tree_abort(T_DEMO_TIMEOUT,now);return;}
+        /* A bounded pulse is followed by a new post-stop exposure. Never
+         * keep steering from an old frame or reverse while still rolling. */
+        if(tree.trim_at && now-tree.trim_at>=25000u){tree_abort(T_CORRECTION,now);return;}
+        if(tree.phase==DEMO_TRIM){
+            if(elapsed>=tree.trim_ms){tree_trim_begin(now);return;}
+            tree_demo_drive(now,tree.trim_pwm);return;
+        }
+        if(tree.phase==DEMO_TRIM_WAIT){
+            if(elapsed>=3000u){tree_abort(!tree_image(now) || tree.offset==997?T_FRAME_EXPIRED:T_CAMERA,now);return;}
+            if(elapsed<250u || !tree_quiet())return;
+            if(!tree_image(now) || tree.offset==998 || tree.offset==-498 || tree.frame==tree.checked)return;
+            tree.checked=tree.frame;
+            const unsigned error=(unsigned)tree_abs(tree.offset);
+            if(error<=30u){tree_return_observe(now);return;}
+            if(tree.trim_count>=12u){tree_abort(T_CORRECTION,now);return;}
+            ++tree.trim_count;
+            const int pwm=tree.demo_pwm[2]>200u?200:(int)tree.demo_pwm[2];
+            tree.trim_pwm=(int16_t)(tree.offset<0?pwm:-pwm);
+            tree.trim_ms=(uint16_t)(error>130u?280u:error>65u?210u:160u);
+            tree_phase_set(DEMO_TRIM,now);return;
+        }
+        if(elapsed>=350u+tree.demo_ms[2]){tree_trim_begin(now);return;}
         if(elapsed<350u)return;
         if(tree_wait_image(now))return;
-        if(elapsed>=450u && tree.offset!=998 && tree_abs(tree.offset)<=30){
-            tree_brake(now);
-            for(unsigned j=0;j<4;j++)tree.travel[j]=0;
-            tree.station=tree.before=0;tree.have_frame=false;tree.start=now;
-            tree_phase_set(OBSERVE,now);return;
+        if(tree.offset!=998 && tree.offset!=-498 && tree_abs(tree.offset)<=140){
+            tree_trim_begin(now);return;
         }
+        /* Positive error has passed the station: reverse in short pulses. */
+        if(tree.offset!=998 && tree.offset!=-498 && tree.offset>0){tree_trim_begin(now);return;}
         tree_demo_drive(now,(int16_t)tree.demo_pwm[2]);return;
     }
     /* Stop consulting target geometry after commit. On departure we
@@ -457,6 +493,7 @@ static void tree_tick(uint32_t now) {
             const unsigned err=(unsigned)tree_abs(tree.offset);
             tree.checked=tree.frame;
             if(err>30u){
+                if(tree.demo_return){tree_trim_begin(now);return;}
                 if(tree.offset>0 || (tree.before && err>tree.before+12u)){tree_abort(T_MISSED,now);return;}
                 tree.before=(uint16_t)err;
                 tree.goal=(uint16_t)(d+(err>130u?10u:err>65u?5u:3u));

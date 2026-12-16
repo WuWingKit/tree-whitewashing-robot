@@ -1,5 +1,7 @@
 # Tree Whitewashing Robot
 
+**[0.7.70-visual-trim](firmware/remote_control/releases/v0.7.70/README.md)** Demo return now uses automatic forward/reverse visual trim pulses with new post-stop images before resuming coating. Keeps configurable motion settings, original modes and OTA fixes. See release notes for installation status.
+
 **[0.7.69-ota-recovery](firmware/remote_control/releases/v0.7.69/README.md)** Fix OTA offer timing and refresh complete stop reports after blocking operations. ESP32 USB read-back verified; matching STM32 cloud OTA confirmed. Includes all configurable video-demo controls from 0.7.68.
 
 **[0.7.68-video-controls](firmware/remote_control/releases/v0.7.68/README.md)** LAN single-tree video demo now supports configurable reverse/approach/departure time and PWM, separate preparation and filming-start buttons, and optional pump-on during coating. Original stationary and normal modes remain available. See release notes for OTA status.
