@@ -18,8 +18,7 @@
   let changing = false, showing = false;
   let generation = 0;
   let sequence = null;
-  let picture = null;
-  let expiresAt = 0;
+  let picture = null, pictureId = -1;
   let request = null;
   let timer = null;
   let expiration = null;
@@ -29,17 +28,22 @@
     image.setAttribute("data-preview-lease", lease === null ? "" : String(lease));
     if (!front) return;
     front.disabled = work.disabled = changing;
-    pause.disabled = changing || selected < 0;
+    pause.disabled = changing || (selected < 0 && !picture);
     front.setAttribute("aria-pressed", String(selected === 0));
     work.setAttribute("aria-pressed", String(selected === 1));
   }
 
+  function hold(text) {
+    if (picture) image.setAttribute("data-held", "true");
+    message.textContent = (picture ? "保留" + names[pictureId] + "上一帧 · " : "") + text;
+  }
+
   function clearImage(text) {
+    image.setAttribute("data-held", "false");
     clearTimeout(expiration);
     if (picture) URL.revokeObjectURL(picture);
     picture = null;
     sequence = null;
-    expiresAt = 0;
     image.removeAttribute("src");
     image.hidden = true;
     placeholder.hidden = false;
@@ -53,7 +57,10 @@
   }
 
   async function pick(id) {
-    if (changing || selected === id) return lease;
+    if (changing || (selected === id && id >= 0)) return lease;
+    if (id < 0 && lease === null) {
+      clearImage("预览已停止"); message.textContent = ""; controls(); return null;
+    }
     changing = true;
     ++generation;
     cancelFrame();
@@ -98,8 +105,12 @@
     if (selected === id && lease === key && showing === enabled()) return;
     ++generation;
     cancelFrame();
+    clearTimeout(expiration);
+    if (picture && enabled()) {
+      sequence = null;
+      hold("等待" + names[id]);
+    } else clearImage("等待 " + names[id] + " 的画面");
     selected = id; lease = key;
-    clearImage("等待 " + names[id] + " 的画面");
     controls();
     showing = enabled();
     if (showing) fetchFrame(generation);
@@ -124,27 +135,28 @@
         selected = -1;
         lease = null;
         controls();
-        clearImage("预览会话已结束");
-        message.textContent = "请重新选择一路摄像头。";
+        clearTimeout(expiration);
+        hold("预览会话已结束，请重新选择一路摄像头。");
         return;
       }
       if (!response.ok) throw new Error(response.status === 403 ? "取图被车端拒绝（HTTP 403），请检查固件版本。" : "等待新帧（HTTP " + response.status + "）");
       const idHeader = response.headers.get("X-Frame-Seq");
       const age = Number(response.headers.get("X-Frame-Age-Ms") ?? Infinity);
-      if (!idHeader || !Number.isFinite(age) || age < 0 || age > 1500) throw new Error("等待新帧");
-      if (idHeader !== sequence) {
+      if (!idHeader || !/^\d+$/.test(idHeader) || !Number.isFinite(age) || age < 0) throw new Error("等待新帧");
+      if (sequence === null || ((Number(idHeader) - sequence) | 0) > 0) {
         candidate = URL.createObjectURL(await response.blob());
         const decoded = new Image();
         decoded.src = candidate;
         await decoded.decode();
         if (generation !== current || document.hidden) return;
         const remaining = started + 2000 - age - performance.now();
-        if (remaining <= 0) throw new Error("等待新帧");
-        if (picture) URL.revokeObjectURL(picture);
+        const previous = picture;
         image.src = picture = candidate;
+        if (previous) URL.revokeObjectURL(previous);
         candidate = null;
-        sequence = idHeader;
-        expiresAt = started + 2000 - age;
+        sequence = Number(idHeader);
+        image.setAttribute("data-held", "false");
+        pictureId = id;
         image.hidden = false;
         placeholder.hidden = true;
         const status = names[id] + " · " + decoded.naturalWidth + "×" + decoded.naturalHeight;
@@ -152,17 +164,18 @@
         clearTimeout(expiration);
         expiration = setTimeout(() => {
           if (generation !== current) return;
-          clearImage("等待 " + names[id] + " 的新画面");
-          message.textContent = names[id] + " · 等待新帧";
-        }, remaining);
+          hold(names[id] + " · 等待新帧");
+        }, Math.max(0, remaining));
       } else {
         await response.body?.cancel();
-        if (performance.now() > expiresAt) throw new Error("等待新帧");
       }
     } catch (error) {
       if (generation === current && !document.hidden) {
-        if (performance.now() > expiresAt) clearImage("等待 " + names[id] + " 的新画面");
-        message.textContent = picture ? "等待新帧，当前为上一帧。" :
+        if (picture) {
+          hold(names[id] + " · 等待新帧" + (String(error.message).includes("403") ? "（HTTP 403）" : ""));
+          return;
+        }
+        message.textContent =
           error.name === "AbortError" ? "取图超时，请保持连接 TreeRobotTest 热点。" :
           error.name === "TypeError" ? "取图连接中断，请保持连接 TreeRobotTest 热点。" :
           names[id] + " · " + error.message;

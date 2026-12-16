@@ -214,7 +214,9 @@ const robotLive = (() => {
     }
   }
 
+  let staleTimer;
   function clearVideo() {
+    clearTimeout(staleTimer);
     lastFrame = null;
     frameId = '';
     onFrame('');
@@ -252,12 +254,18 @@ const robotLive = (() => {
         if (stamp !== cameraGeneration) return;
         // Include server frame age, network transit and decode time.
         const frameTime = started - age;
-        if (performance.now() - frameTime >= VIDEO_FRESH_MS) return;
+        // A delayed frame may replace an older picture but never signals live video.
+        if (lastFrame !== null && frameTime <= lastFrame) return;
         const previous = videoURL;
         videoURL = next;
         lastFrame = frameTime;
         frameId = receivedId || '';
         onFrame(next, port);
+        clearTimeout(staleTimer);
+        const remaining = VIDEO_FRESH_MS - (performance.now() - frameTime);
+        if (remaining > 0) staleTimer = setTimeout(() => {
+          if (stamp === cameraGeneration && next === videoURL) onState(state);
+        }, Math.ceil(remaining) + 1);
         if (previous) URL.revokeObjectURL(previous);
       } finally {
         if (videoURL !== next) URL.revokeObjectURL(next);
@@ -307,6 +315,7 @@ const robotLive = (() => {
     get paused() { return paused; },
     get playingVideo() { return playingVideo; },
     get hasState() { return lastState > 0 && performance.now() - lastState < STATUS_FRESH_MS; },
+    get hasPicture() { return Boolean(videoURL); },
     get hasVideo() { return lastFrame !== null && performance.now() - lastFrame < VIDEO_FRESH_MS; },
     callbacks(callbacks) {
       ({onState, onFrame, onLock, onPause, onJob, onUnauthorized} = callbacks);

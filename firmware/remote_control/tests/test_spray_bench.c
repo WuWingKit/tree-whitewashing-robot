@@ -133,7 +133,7 @@ int main(void) {
     advance(3000,false);
     assert(bench.state==SPRAY_DONE && !bench.pump && !pending_slide && spray_ready(&bench) && stops==0);
     command(RC_SPRAY_ENTER,0);
-    assert(spray_ready(&bench));
+    assert(bench.state==SPRAY_CALIBRATE && spray_ready(&bench));
     command(RC_SPRAY_EXIT,0);
     assert(bench.state==SPRAY_OFF);
     command(RC_SPRAY_ENTER,0);

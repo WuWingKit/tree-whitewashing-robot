@@ -8,7 +8,16 @@ static brown_result_t target(unsigned x,unsigned width) {
 }
 int main(void) {
     rc_visual_center_t s={0};brown_result_t r=target(60,40);unsigned i;
+    assert(!rc_visual_in_window(999,1000,1100,true));
+    assert(rc_visual_in_window(1000,1000,2276,true));
+    assert(rc_visual_in_window(1000,1000,2999,true));
+    assert(!rc_visual_in_window(1000,1000,3000,true));
+    assert(rc_visual_in_window(1000,900,2499,false));
+    assert(!rc_visual_in_window(1000,900,2500,false));
+    assert(rc_visual_in_window(12,0xfffffff0u,30,true));
+    assert(!rc_visual_in_window(0xfffffff0u,12,30,true));
     for(i=1;i<=2;i++){rc_visual_center_observe(&s,&r,160,120,2,i,100*i);assert(rc_visual_centered(&s,100*i)==(i==2));}
+    assert(rc_visual_preview_aligned(&s,1476) && !rc_visual_preview_aligned(&s,2200));
     assert(s.error_permille==0);assert(rc_visual_centered(&s,699));assert(!rc_visual_centered(&s,700));
     rc_visual_center_observe(&s,&r,160,120,2,2,640);assert(!rc_visual_centered(&s,700));
     rc_visual_center_observe(&s,&r,160,120,2,4,1000);assert(s.streak==1);

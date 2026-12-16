@@ -7,9 +7,9 @@ static void visionBeginMaintenance() {brown_vision_select(0);}
 /* Observation only. No motor/upper command is sent from this module. */
 static String visionStatusJSON() {
  brown_vision_stats_t b{};brown_vision_stats(&b);const uint32_t now=millis();
- const bool fresh=b.frame_valid && b.camera==2 && b.center.sequence==b.last_frame && b.center.seen && b.center.valid && now-b.center.at_ms<RC_VISUAL_CENTER_FRESH_MS;
+ const bool fresh=b.frame_valid && b.camera==2 && b.center.sequence==b.last_frame && b.center.seen && b.center.valid && now-b.center.at_ms<RC_VISUAL_STILL_MS;
  const bool exact=fresh && b.center.exact;
- const bool detected=b.detection_valid && now-b.source_at_ms<RC_VISUAL_CENTER_FRESH_MS;
+ const bool detected=b.detection_valid && now-b.source_at_ms<RC_VISUAL_STILL_MS;
  String j=String("{\"available\":")+(visionReady?"true":"false")+
   ",\"camera\":"+String(b.camera)+",\"local_camera\":"+String(lanPreviewCamera())+
   ",\"local_preview\":"+(lanPreviewActive()?"true":"false")+
@@ -23,7 +23,7 @@ static String visionStatusJSON() {
   ",\"reference_bp\":"+String(RC_VISUAL_CENTER_REFERENCE_BP)+
   ",\"reference_x\":"+String(rc_visual_reference_x2(b.width)*.5f,2)+
   ",\"required_frames\":"+String(RC_VISUAL_CENTER_FRAMES)+",\"streak\":"+String(b.center.streak)+
-  ",\"centered\":"+(rc_visual_centered(&b.center,now)?"true":"false")+
+  ",\"centered\":"+(fresh && rc_visual_preview_aligned(&b.center,now)?"true":"false")+
   ",\"observation_only\":true,\"auto_stop\":false,\"auto_drive\":false"+
   ",\"image_prepared\":"+(b.image_prepared?"true":"false")+
   ",\"source_age_ms\":"+(b.frame_valid?String(now-b.source_at_ms):String("null"))+

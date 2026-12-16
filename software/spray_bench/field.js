@@ -92,7 +92,7 @@ async function sample(id,title){
     log.snapshots.at(-1).center=v;
    }
    const delay=cloud?sample.s.telemetry_age_ms:0;
-   const maxAge=v?.required_frames===2?500:350;
+   const maxAge=cloud?(v?.required_frames===2?500:350):2000;
    recent=v?.fresh===true&&Number.isFinite(delay)&&Number.isFinite(v.sample_age_ms)&&delay+v.sample_age_ms<maxAge;
    if(recent&&v.true_center_known)break;
   }

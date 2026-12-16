@@ -149,12 +149,15 @@ const robotOperator = (() => {
 
     const available = robotLive ? robotLive.hasVideo : scenario === 'online' || (scenario === 'degraded' && channel === 0);
     channels.forEach(button => button.setAttribute('aria-pressed', String(Number(button.dataset.channel) === channel)));
-    cameraImage.hidden = !available;
-    videoMessage.hidden = available;
-    cameraSource.hidden = !available;
+    const held = robotLive && !available && robotLive.hasPicture && framePort === channel + 1;
+    const visible = available || held;
+    cameraImage.hidden = !visible;
+    videoMessage.hidden = !!visible;
+    cameraSource.hidden = !visible;
+    if (robotLive) cameraSource.textContent = held ? '保留上一帧 · 非实时' : '实车画面';
     videoMessage.textContent = robotLive ? (robotLive.playingVideo ? '等待车端上传相机画面' : '画面已暂停')
       : scenario === 'offline' ? '设备离线，等待新画面' : '此相机未连接';
-    videoStatus.textContent = `Hub 端口 ${channel + 1} · ${available ? (robotLive ? '实时画面' : '模拟画面') : '无实时画面，请在能直接看见小车时操控'}`;
+    videoStatus.textContent = `Hub 端口 ${channel + 1} · ${available ? (robotLive ? '实时画面' : '模拟画面') : held ? '等待新帧，请勿根据旧画面行驶' : '无实时画面，请在能直接看见小车时操控'}`;
     if (robotLive) {
       const state = robotLive.state, t = state.telemetry, c = t?.cameras?.[channel], v = t?.visual_center;
       const details = element('frame-health');

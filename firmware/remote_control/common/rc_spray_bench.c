@@ -26,6 +26,7 @@ static bool optional_servo_position(uint16_t position) {
 
 static bool valid_slide_profile(const spray_profile_t *p) {
     return p->travel>=SPRAY_MIN_SPAN && p->travel<=RC_SPRAY_MAX_POSITION &&
+           p->release_pulses<=RC_LIMIT_RELEASE_PULSES && p->release_pulses<=p->travel &&
            optional_servo_position(p->opened) && optional_servo_position(p->closed) &&
            (!p->opened || !p->closed || p->opened!=p->closed) && valid_percent(p->work_percent);
 }
@@ -38,6 +39,7 @@ bool spray_saved(const spray_bench_t *bench) {
 static bool profile_matches(const spray_bench_t *bench) {
     return spray_slide_saved(bench) && bench->high==bench->stored.travel &&
            bench->opened==bench->stored.opened && bench->closed==bench->stored.closed &&
+           bench->release_pulses==bench->stored.release_pulses &&
            bench->up_a==bench->stored.up_a && percent(bench->work_percent)==percent(bench->stored.work_percent);
 }
 
@@ -47,8 +49,9 @@ bool spray_ready(const spray_bench_t *bench) {
 }
 
 static bool save_slide_profile(spray_bench_t *bench, const spray_outputs_t *io) {
-    const spray_profile_t profile={bench->high,bench->opened,bench->closed,bench->up_a,percent(bench->work_percent)};
-    if(!bench->low_set || !valid_slide_profile(&profile)) return true;
+    const spray_profile_t profile={bench->high,bench->opened,bench->closed,bench->up_a,percent(bench->work_percent),bench->release_pulses};
+    if(!bench->low_set || bench->high<SPRAY_MIN_SPAN) return true;
+    if(!valid_slide_profile(&profile)) {bench->reason=SPRAY_STOP_SAVE;return false;}
     if(!profile_matches(bench)) {
         if(!io->save || !io->save(&profile)) {
             bench->reason=SPRAY_STOP_SAVE;
@@ -227,7 +230,7 @@ void spray_command(spray_bench_t *bench, const spray_outputs_t *io,
         if(!spray_calibrating(bench)) {
             if((bench->state!=SPRAY_OFF && bench->state!=SPRAY_FAULT) || io->servo_busy()) return;
             const spray_profile_t stored=bench->stored;
-            const uint16_t release=bench->release_pulses;
+            const uint16_t release=stored.release_pulses;
             *bench=(spray_bench_t){.state=SPRAY_CALIBRATE,.release_pulses=release};
             bench->stored=stored;
             bench->jog_hz=RC_SPRAY_DEFAULT_JOG_HZ;
@@ -243,6 +246,9 @@ void spray_command(spray_bench_t *bench, const spray_outputs_t *io,
             }
             if(io->limits) bench->up_a=false;
         }
+        /* Explicitly reclaiming a finished bench must produce the same
+         * entry ACK as a fresh session. Preserve its valid calibration. */
+        if(bench->state==SPRAY_DONE)bench->state=SPRAY_CALIBRATE;
         bench->hold_mode=0;
         bench->lease_at=now;
         bench->last_command=bench->heartbeat_seq=command->seq;
@@ -303,8 +309,8 @@ static void home_tick(spray_bench_t *b,const spray_outputs_t *io,uint32_t now) {
     } else if(b->state==SPRAY_HOME_LOW && (f&RC_LIMIT_LOW_STABLE)) {
         b->position=0;b->high=b->measured;b->low_set=true;
         b->state=SPRAY_CALIBRATE;
+        b->release_pulses=b->pending_release;
         b->result=save_slide_profile(b,io)?RC_SPRAY_OK:RC_SPRAY_REJECTED;
-        if(b->result==RC_SPRAY_OK)b->release_pulses=b->pending_release;
         return;
     }
     const bool up=b->state==SPRAY_RELEASE_LOW || b->state==SPRAY_SEEK_HIGH;
@@ -350,11 +356,18 @@ void spray_tick(spray_bench_t *bench, const spray_outputs_t *io, bool estop, uin
         bench->position+=requested>0?(int32_t)count:-(int32_t)count;
         if(spray_homing(bench)) bench->seek_pulses+=count;
         bench->slide_delta=0;
-        if(slide==SPRAY_SLIDE_LIMIT && !spray_homing(bench)) {
+        /* On the last timer period the counter can reach zero just before
+         * the pin changes. Treat that contact exactly like a truncated
+         * burst, without starting another pulse into a blocked direction. */
+        const uint16_t flags=limit_flags(io);
+        const bool at_boundary=slide==SPRAY_SLIDE_IDLE && running(bench) &&
+            (flags&(requested>0?RC_LIMIT_HIGH_RAW:RC_LIMIT_LOW_RAW)) &&
+            rc_slide_limits_blocked(flags,requested>0);
+        if((slide==SPRAY_SLIDE_LIMIT || at_boundary) && !spray_homing(bench)) {
             bench->hold_mode=0;
             if(running(bench)) {
-                const bool low=requested<0 && (limit_flags(io)&RC_LIMIT_DOWN_BLOCKED);
-                const bool high=requested>0 && (limit_flags(io)&RC_LIMIT_UP_BLOCKED);
+                const bool low=requested<0 && (flags&RC_LIMIT_DOWN_BLOCKED);
+                const bool high=requested>0 && (flags&RC_LIMIT_UP_BLOCKED);
                 /* Expected end contact may differ by at most one chunk because
                  * there is no position encoder. Never continue a pump after a hit. */
                 if(low && bench->position<=128 && bench->position>=-128) bench->position=0;

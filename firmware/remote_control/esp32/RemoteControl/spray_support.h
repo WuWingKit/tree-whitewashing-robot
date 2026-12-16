@@ -31,13 +31,12 @@ static bool treeFront;
 static int16_t treeVisual=999;
 /* Camera numbers in vision stats are 1-based. LAN slots are 0-based.
  * A blank decoded image is valid between stations. A stale buffer isn't. */
-static int16_t treeObservation(const brown_vision_stats_t &v,uint32_t now) {
-    if(v.camera!=(treeFront?1:2) || (int32_t)(v.source_at_ms-treeCameraAt)<0 ||
-       v.ambiguous)return 999;
-    // Decode gaps are not a decoded empty scene. Stop and await a fresh image.
-    if(!v.frame_valid || now-v.source_at_ms>=RC_VISUAL_CENTER_FRESH_MS)return 997;
-    if(!v.width)return 999;
-    if(!v.candidates && v.frame_valid)return treeFront?2998:998;
+static int16_t treeObservation(const brown_vision_stats_t &v,uint32_t now,bool parked) {
+    if(v.camera!=(treeFront?1:2))return 999;
+    // Use capture time, never HTTP round trip or repeated JPEG reads.
+    if(!v.frame_valid || !rc_visual_in_window(v.source_at_ms,treeCameraAt,now,parked))return 997;
+    if(v.ambiguous || !v.width)return 999;
+    if(!v.candidates)return treeFront?2998:998;
     if(!v.detection_valid || v.candidates!=1 || (v.incomplete&BROWN_INCOMPLETE_GROWTH))return 999;
     if(treeFront){
         // Match the already rotated v0.7.57 LAN display.
@@ -45,14 +44,20 @@ static int16_t treeObservation(const brown_vision_stats_t &v,uint32_t now) {
         if(!v.horizontal_reliable && !(v.x<=2 && x>=300))return 999;
         return (int16_t)(2000+x);
     }
-    if(!rc_visual_center_fresh(&v.center,now) || v.center.sequence!=v.last_frame)return 999;
+    if(!v.center.valid || v.center.sequence!=v.last_frame)return 999;
     if(v.center.exact)return v.center.error_permille;
     return v.center.direction_only && v.center.direction_sign<0?-498:999;
 }
 static bool treeCameraRelay() {
     // STM32 enters MEASURE (13) only after commanding a stop.
-    if(!renewLanPreview(treePreview,treeFront?0:1))return false;
-    if(treeFront && (treeFlags&255)==13 && !sprayWaiting){
+    const unsigned phase=treeFlags&255;
+    const bool preview=renewLanPreview(treePreview,treeFront?0:1);
+    // Front ToF owns SEEK. The coating and exit stages never consume vision.
+    if((phase>=5 && phase<=8) || phase==12){
+        treeVisual=999;sendFrame(RC_TREE_FRAME,999,0);return true;
+    }
+    if(!preview)return false;
+    if(treeFront && phase==13 && !sprayWaiting){
         if(cameras_select(1,0)!=ESP_OK)return false;
         treeFront=false;treeCameraAt=millis();
         portENTER_CRITICAL(&lanPreviewMux);
@@ -61,8 +66,12 @@ static bool treeCameraRelay() {
         brown_vision_select(2);
     }
     brown_vision_stats_t v{};brown_vision_stats(&v);
-    treeVisual=treeObservation(v,millis());
-    sendFrame(RC_TREE_FRAME,treeVisual,(int16_t)v.last_frame);
+    const uint32_t now=millis();
+    treeVisual=treeObservation(v,now,phase==4);
+    uint8_t kind=RC_TREE_FRAME;
+    if(phase==4)kind=RC_TREE_PARKED;
+    else if(now-v.source_at_ms>=RC_VISUAL_CENTER_FRESH_MS)kind=RC_TREE_SLOW;
+    sendFrame(kind,treeVisual,(int16_t)v.last_frame);
     return true;
 }
 #endif
@@ -109,6 +118,11 @@ static void spraySnapshot(const rc_frame_t &frame) {
     if(frame.type==RC_STATUS_TREE_PROFILE) {
         savedOpen=frame.left;savedClose=frame.right;jobHz=frame.seq;profileAt=millis();
     } else if(frame.type==RC_STATUS_TREE) {
+#ifdef TREE_CAMERA_STM32_HUB
+        // Start a new capture window only on entry to a stationary check.
+        if(treeOwner && (frame.left&255)==4 && ((treeFlags&255)!=4 || treeDistance!=(uint16_t)frame.right))
+            treeCameraAt=millis();
+#endif
         treeAt=millis();treeSeen=true;treeFlags=(uint16_t)frame.left;
         treeDistance=(uint16_t)frame.right;treeRoll=frame.seq;
     } else if(frame.type==RC_STATUS_SPRAY && (frame.left&RC_SPRAY_STATUS_TAG)) {
@@ -215,13 +229,13 @@ static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq,in
     if(treeOwner)return {409,0,"任务中，请使用停止",false};
     if(op==RC_TREE_DRY || op==RC_TREE_WET){
 #ifdef TREE_CAMERA_STM32_HUB
-        if(!treeSeen || now-treeAt>=600u || arg<0 || arg>16336 || (arg&2047)<80 || (arg&2047)>2000 || sprayState()!=1 ||
+        if(!profileLive() || !treeSeen || now-treeAt>=600u || arg<0 || arg>16336 || (arg&2047)<80 || (arg&2047)>2000 || sprayState()!=1 ||
            !wheelModeSeen || wheelMode!=RC_WHEEL_CLOSED_LOOP || wheelFault || now-wheelModeAt>=600u ||
            lanPreviewCamera()!=((arg&8192)?0:1) || !sprayLimitsSeen || now-sprayLimitsAt>=600u ||
            (sprayLimits&63)!=21 || !(sprayConfig&RC_SPRAY_CFG_STORED) || sprayHeld ||
            (sprayFlags&(RC_SPRAY_BUSY|RC_SPRAY_PAUSED)) || mcuArmed || mcuLeft || mcuRight || mcuUpperMask)
             return {409,0,"检查下限、标定、PID与作业相机",false};
-        if(hz && (!profileLive() || hz<200 || hz>7200 || (pct!=50 && pct!=75 && pct!=100)))
+        if(hz && (hz<200 || hz>7200 || (pct!=50 && pct!=75 && pct!=100)))
             return {409,0,"请核对双板版本、频率与行程",false};
         treeFront=(arg&8192)!=0;treePreview=lanPreviewKey();treeCameraAt=now;treeVisual=999;
         treeOwner=true;treeStartAt=sprayWebAt=now;
@@ -267,12 +281,12 @@ static void sprayRequest() {
             reply(409,"{\"error\":\"未锁定唯一目标或相机会话已改变\"}");return;
         }
         // Only this rejection guarantees that no job has reached sprayCommand.
-        if(now-v.source_at_ms>=RC_VISUAL_CENTER_FRESH_MS){
+        if(now-v.source_at_ms>=RC_VISUAL_STILL_MS){
             reply(409,"{\"await_frame\":true,\"error\":\"等待新识别帧\"}");return;
         }
         if((v.incomplete&BROWN_INCOMPLETE_GROWTH) ||
            (front ? (x2<v.width || x2*5>9*v.width) :
-             (!rc_visual_center_fresh(&v.center,now) || !v.center.exact || v.center.sequence!=v.last_frame ||
+             (!v.center.valid || !v.center.exact || v.center.sequence!=v.last_frame ||
               (x2-(int)rc_visual_reference_x2(v.width))*500>(int)(v.width*RC_VISUAL_CENTER_BAND_PERMILLE)))){
             reply(409,"{\"error\":\"启动前目标或相机会话已变化，请重新确认\"}");return;
         }

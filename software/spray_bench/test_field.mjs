@@ -33,7 +33,7 @@ async function simulate(cloud,fault=''){
      }
      if(fault==='reboot'&&reads++>0)telemetry.boot_id++;
      if(url==='/api/vision/status') return {ok:true,status:200,json:async()=>({
-       camera:2,local_preview:true,local_camera:1,exact:true,fresh:true,age_ms:fault==='oldVision'?500:430,
+       camera:2,local_preview:true,local_camera:1,exact:true,fresh:true,age_ms:fault==='oldVision'?2000:1276,
        centered:true,required_frames:2,ambiguous:fault==='ambiguous'
      })};
      const body=url==='/api/sensors/status'?{...telemetry,visual_center:undefined}:url.endsWith('/state')?{telemetry,command_age_ms:30,telemetry_age_ms:30,device_online:fault!=='offline'}:

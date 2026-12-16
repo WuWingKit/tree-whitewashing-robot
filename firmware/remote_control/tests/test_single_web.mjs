@@ -46,7 +46,7 @@ async function test(mode) {
     if(mode==='expired')return {ok:false,status:409};
     if(mode==='slow')t+=520;
     value={available:true,local_preview:true,local_camera:front?0:1,camera:front&&mode!=='frontWrong'?1:2,
-     source_age_ms:mode==='stale'||(mode==='gap'&&state.owner&&t<2100)?501:80,frame:reads,detected:!(mode==='warm'&&t<5100),
+     source_age_ms:mode==='stale'||(mode==='gap'&&t<2100)?2000:mode==='slow'?1276:80,frame:reads,detected:!(mode==='warm'&&t<5100),
      candidates:mode==='multi'?2:1,ambiguous:mode==='frontMulti',
      center_x:mode==='frontLeft'?54:115,width:160,reference_x:80,exact:mode!=='missing',
      fresh:mode!=='lostAfterEnter'||!state.owner,error_px:mode==='behind'?20:mode==='null'?null:-28};
@@ -57,9 +57,15 @@ async function test(mode) {
     assert.equal(options.body.get('preview_key'),'14');assert.equal(options.body.get('token'),'789');assert.equal(options.body.get('arg'),mode==='dry'?'6344':front?'8392':'200');
     if(mode==='staleOnArrival' && calls.filter(x=>x===23).length===1)
      return {ok:false,status:409,json:async()=>({await_frame:true,error:'等待新识别帧'})};
+    if(['lostAfterEnter','frontLeft','missing','behind','null'].includes(mode))
+     return {ok:false,status:409,json:async()=>({error:'invalid target'})};
     if(mode==='noAck')throw TypeError('network');
     Object.assign(state,{state:2,ack:12,result:mode==='reject'?2:1});value={seq:12};
    }
+   if(mode==='readGap'&&!op&&path==='/api/spray'&&state.state===1&&!beats++)throw TypeError('read gap');
+   if(op===2&&mode==='oldTerminal'&&!beats++)
+    return {ok:true,json:async()=>({...state,state:0,ack:11,tree:[1,9,0,80,6]})};
+   if(op===2&&mode==='estop')state.estop=true;
    if(op===2&&mode==='hidden'){document.hidden=true;document.onvisibilitychange()}
    if(op===2&&mode==='heartbeat'&&!beats++)throw TypeError('lost reply');
    if(op===2&&late){late({ok:false,status:409});await new Promise(setImmediate)}
@@ -106,26 +112,30 @@ async function test(mode) {
  if(mode==='invalidPct'||mode==='invalidHz'){assert(!calls.includes(1));return}
  if(mode==='warm')assert(t>5000);
  if(mode==='network')assert.equal(reads,3);
- if(mode==='retry')assert(reads>=4);
- if(mode==='lostAfterEnter'||mode==='noAck'){
-  assert.deepEqual(calls.filter(x=>typeof x==='number'),mode==='noAck'?[1,23]:[1]);
+ if(mode==='retry')assert.equal(reads,3);
+ if(['slow','dry','front','wet'].includes(mode))assert.equal(reads,1);
+ if(['lostAfterEnter','frontLeft','missing','behind','null','noAck'].includes(mode)){
+  assert.deepEqual(calls.filter(x=>typeof x==='number'),[1,23]);
   assert(calls.includes('/api/stop'));return;
  }
- if(mode==='heartbeat'){assert.deepEqual(calls.filter(x=>typeof x==='number'),[1,23,2,2]);return}
- if(['slow','multi','stale','expired','null','network','frontLeft','frontWrong','frontMulti','missing','behind','unchecked'].includes(mode))assert(!calls.includes(1));
+ if(mode==='heartbeat'||mode==='oldTerminal'){assert.deepEqual(calls.filter(x=>typeof x==='number'),[1,23,2,2]);return}
+ if(['multi','stale','expired','network','frontWrong','frontMulti','unchecked'].includes(mode))assert(!calls.includes(1));
  else{
   assert.deepEqual(calls.filter(x=>typeof x==='number'),[1,mode==='wet'?24:23,2]);
-  assert.equal(calls.includes('/api/stop'),mode==='reject'||mode==='hidden');
+  assert.equal(calls.includes('/api/stop'),mode==='reject'||mode==='hidden'||mode==='estop');
   assert.equal(get('wet').checked,false);
  }
- if(mode==='preview'){
+ if(video){
   assert(!calls.some(x=>String(x).includes('camera/stop')));
+  await new Promise(setImmediate);
+  assert.equal(get('cameraImage').hidden,false);
+  assert.equal(get('cameraImage')['data-preview-id'],'1');
   get('video').checked=false;await get('video').onchange();
  }
  if(mode==='frontSwitch'||mode==='front409')assert(frames.includes(1));
  if(mode!=='unchecked')assert(calls.at(-1).startsWith('/api/camera/stop?'));
 }
-const modes=['limits','oldBoard','invalidPct','invalidHz','gap','staleOnArrival','dry','wet','missing','behind','unchecked','reject','hidden','front','frontLeft','frontMulti','frontWrong',
+const modes=['oldTerminal','readGap','estop','limits','oldBoard','invalidPct','invalidHz','gap','staleOnArrival','dry','wet','missing','behind','unchecked','reject','hidden','front','frontLeft','frontMulti','frontWrong',
  'multi','stale','expired','slow','null','warm','network','retry','heartbeat','lostAfterEnter','noAck','preview','frontSwitch','front409'];
 for(const m of modes)try{await test(m)}catch(e){console.error(m);throw e}
 console.log('single-tree UI:',modes.length,'scenarios passed');

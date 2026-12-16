@@ -9,10 +9,13 @@
     const work = image.getAttribute("data-preview-id") === "1";
     const front = image.getAttribute("data-preview-id") === "0";
     const visible = (work || front) && !image.hidden;
-    const valid = live && visible && work && state.local_preview && state.local_camera === 1 && state.camera === 2 && state.fresh && state.exact && !state.ambiguous;
+    const held = image.getAttribute("data-held") === "true";
+    const valid = !held && live && visible && work && state.local_preview && state.local_camera === 1 && state.camera === 2 && state.fresh && state.exact && !state.ambiguous;
     const aligned = !!(valid && state.centered);
     result.setAttribute("data-aligned", String(aligned));
-    if (!live) {
+    if (held) {
+      result.textContent = "画面暂未更新"; info.textContent = "保留的画面仅供查看。";
+    } else if (!live) {
       result.textContent = state ? "状态已过期，等待重新连接" : "等待识别状态";
       info.textContent = "选择前相机或作业相机查看同一棕色目标。仅作业相机显示中线。";
     } else if (!state.available) {
@@ -39,17 +42,12 @@
     }
   }
   async function read(id, key) {
-    const started = performance.now();
     const query = key ? "?id=" + id + "&lease=" + key : "";
     const response = await fetch("/api/vision/status" + query, {cache:"no-store", signal:AbortSignal.timeout(900)});
     if (!response.ok) throw Object.assign(Error("识别状态读取失败"), {status:response.status});
     const v = await response.json();
-    // Include the full network round trip as a conservative upper bound.
-    if (key && (!Number.isFinite(v.source_age_ms) || v.source_age_ms < 0 ||
-        performance.now() - started + v.source_age_ms >= 500)) {
-      v.fresh = v.detected = false;
-      v.expired = true;
-    }
+    // Firmware reports capture age. HTTP latency is not a second camera clock.
+    if (key) v.expired = !Number.isFinite(v.source_age_ms) || v.source_age_ms < 0 || v.source_age_ms >= 2000;
     return v;
   }
   function present(value) {

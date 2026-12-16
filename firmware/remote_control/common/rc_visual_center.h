@@ -11,7 +11,15 @@ extern "C" {
 #define RC_VISUAL_CENTER_REFERENCE_BP 5000u
 /* The worker consumes latest images at about 3 fps. */
 #define RC_VISUAL_CENTER_FRESH_MS 500u
+#define RC_VISUAL_STILL_MS 2000u
+#define RC_VISUAL_APPROACH_MS 1500u
 #define RC_VISUAL_CENTER_GAP_MS 750u
+/* Sample and cutoff use the ESP monotonic clock, including millis rollover.
+ * The camera stream may lag, but a pre-stop exposure can never qualify. */
+static inline bool rc_visual_in_window(uint32_t captured,uint32_t cutoff,uint32_t now,bool parked) {
+    return (int32_t)(captured-cutoff)>=0 &&
+           now-captured<(parked?RC_VISUAL_STILL_MS:RC_VISUAL_APPROACH_MS);
+}
 typedef struct {
     uint32_t sequence,at_ms;
     unsigned width,height;
@@ -21,6 +29,9 @@ typedef struct {
     bool seen,valid,exact,direction_only;
     int8_t direction_sign;
 } rc_visual_center_t;
+static inline bool rc_visual_preview_aligned(const rc_visual_center_t *s,uint32_t now) {
+    return s->valid && s->exact && s->streak>=RC_VISUAL_CENTER_FRAMES && now-s->at_ms<RC_VISUAL_STILL_MS;
+}
 /* Camera 2 only. The reported horizontal sign follows the console's 180-degree
  * display rotation. This observer never commands motors or other outputs. */
 void rc_visual_center_observe(rc_visual_center_t *state,const brown_result_t *result,

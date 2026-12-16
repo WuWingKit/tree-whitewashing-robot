@@ -56,8 +56,8 @@ summary{cursor:pointer}#calibrate{color:#15614b}
 <script src="/vision-preview.js"></script>
 <script>
 const $=id=>document.getElementById(id),sleep=t=>new Promise(r=>setTimeout(r,t));
-const phases=['待机','张开环臂','停车取像','低速前移','复核中心','合爪与上升','开爪回落并驶离','车尾已见管，停车复测','已停车，等待回底','单株完成','任务中止','前摄跟踪','减速等待前侧测距','停车复测，切换作业相机','差速调整与接近'];
-const faults=['','检查标定、下限和两侧净空','板间失联','轮速异常','检查测距或侧方障碍','目标丢失或不明确','已越过中心，请复位','作业距离不符','检查台架故障','车尾回波未确认，检查位置','超出寻树范围','停止指令或监护中断','上升后下限仍未释放，检查开关或滑台','超出纠偏范围或未回正，重新摆位','识别帧持续过期，已停车，请检查相机','回程结束未确认下限，请核对回底','下限提前触发，检查行程与开关','离底过早或下限信号变化'];
+const phases=['待机','张开环臂','等待停车稳定','定距前移','停车定位','合爪与上升','开爪回落并驶离','车尾已见管，正在停车','已停车，等待回底','单株完成','任务中止','前摄跟踪','减速等待前侧测距','停车复测，切换作业相机','差速调整与接近'];
+const faults=['','检查标定、下限和两侧净空','板间失联','轮速异常','检查测距或侧方障碍','目标丢失或不明确','已越过中心，请复位','作业距离不符','检查台架故障','车尾未在预定区间见管，请检查位置','超出寻树范围','停止指令或监护中断','上升后下限仍未释放，检查开关或滑台','超出纠偏范围或未回正，重新摆位','识别帧持续过期，已停车，请检查相机','回程结束未确认下限，请核对回底','下限提前触发，检查行程与开关','离底过早或下限信号变化'];
 $('route').onchange=()=>{$('guide').textContent=$('route').value==='work'?'右侧棕色管须在作业相机左半幅，两条侧边清晰可见。':'车右前方放棕色管，前摄像头右半幅可见。前侧测距停车后自动切换作业相机。后侧测到即停。';return setupPreview()};
 let busy=false,stop=false,ref,last,lease=0;
 $('ticks').value=localStorage.treeTicks||'';if(!$('ticks').value)$('odometry').open=true;
@@ -66,20 +66,20 @@ async function api(path,body){
  const c=new AbortController(),timer=setTimeout(()=>c.abort(),850);
  try{
  const r=await fetch(path,{cache:'no-store',signal:c.signal,...(body?{method:'POST',headers:{'X-Tree-Bench':'1'},body:new URLSearchParams(body)}:{})});
- const s=await r.json();if(!r.ok)throw Object.assign(Error(s.error||r.status),{stale:r.status===409&&s.await_frame===true});return s
+ const s=await r.json();if(!r.ok)throw Object.assign(Error(s.error||r.status),{status:r.status,stale:r.status===409&&s.await_frame===true});return s
  }finally{clearTimeout(timer)}
 }
 const camera=globalThis.cameraPreview,vision=globalThis.visionPreview;
 const slot=()=>$('route').value==='front'?0:1;
 let preparing=false,activeCamera=-1,checking=false,reading=false;
 async function release(){
- if(camera?.key)await camera.select(-1).catch(()=>{});
+ if(camera)await camera.select(-1).catch(()=>{});
  lease=0;activeCamera=-1;vision?.present(null);
 }
 async function setupPreview(){
  $('previewPanel').hidden=!$('video').checked;
  if(!camera||!vision)return msg('预览组件未加载，请刷新页面');
- if(busy){camera.follow(activeCamera,lease);return}
+ if(busy){if(camera.key===lease)camera.follow(activeCamera,lease);return}
  if(preparing)return;
  preparing=true;$('start').disabled=$('route').disabled=$('video').disabled=true;
  try{
@@ -92,28 +92,23 @@ async function setupPreview(){
 }
 $('video').onchange=setupPreview;
 async function refreshVision(){
- if(document.hidden||!$('video').checked||!vision)return;
+ if(busy||document.hidden||!$('video').checked||!vision)return;
  vision.render();
  if(reading||checking||preparing||!camera.key)return;
  const id=activeCamera,key=camera.key;reading=true;
  try{
   const v=await vision.read(id,key);
-  if(!checking&&id===activeCamera&&key===camera.key&&!document.hidden)vision.present(v);
+  if(!busy&&id===activeCamera&&key===camera.key&&!document.hidden)vision.present(v);
  }catch{}finally{reading=false}
 }
 setInterval(refreshVision,750);
 function problem(v,id){
  if(!v.available)return '识别服务未就绪';
  if(!v.local_preview||v.local_camera!==id||v.camera!==id+1||!(v.width>0))return '等待所选相机首帧';
- if(v.expired)return '等待新识别帧 · 帧号 '+(v.frame??'—')+' · 车端帧龄 '+(v.source_age_ms??'—')+' ms · 请求 '+v.rtt+' ms';
+ if(v.expired)return '等待相机更新';
  if(v.ambiguous||v.candidates>1)return '有多个候选目标，请只保留一根棕色管';
  if(!v.detected||v.candidates!==1)return '尚未稳定识别到棕色管';
- if(!id){
-  if(!Number.isFinite(v.center_x)||v.center_x<v.width*.5||v.center_x>v.width*.90)throw Error('请让目标位于前摄画面右半幅并留出右边距');
- }else{
-  if(!v.fresh||!v.exact||!Number.isFinite(v.error_px))return '已找到目标，请露出清晰的左右边缘';
-  if(v.error_px>v.width*.03)throw Error('目标已在中心右侧，请重新摆正');
- }
+ // Geometry and camera ownership are checked once on the ESP at command receipt.
  return '';
 }
 async function checkTarget(id,limit){
@@ -122,7 +117,7 @@ async function checkTarget(id,limit){
  while(performance.now()<until){
   guard();
   let v;
-  try{const at=performance.now();v=await vision.read(id,lease);v.rtt=Math.round(performance.now()-at)}
+  try{v=await vision.read(id,lease)}
   catch(e){
    guard();
    if(e.status===409)throw Error('预览会话已过期，请重新预览');
@@ -135,7 +130,7 @@ async function checkTarget(id,limit){
   vision.present(v);why=problem(v,id);
   if(performance.now()>=until)throw Error(why||'识别响应超时，请重新确认');
   if(!why)return;
-  msg(why);await sleep(v.expired?100:180);
+  msg(why);await sleep(180);
  }
  throw Error(why);
 }
@@ -147,7 +142,7 @@ function plan(){
  $('plan').textContent=(pump?'带液':'空跑')+' · '+pct+'% · '+(span>0&&hz>=200&&hz<=7200?
  span+' 脉冲 · 单程至少 '+(span/hz).toFixed(1)+' 秒（不含加速及等待）':'请确认行程与频率');
  $('flow').textContent=($('route').value==='front'?'前摄进场 → 减速 → 前侧停车测距 → 切换相机与纠偏 → ':'')+
- '作业相机居中 + 测距 114–123 mm → 停稳合爪 → '+(pump?'开泵上升 → 顶部关泵':'无水上升')+' → 开爪 → 回降并前行 → 后侧见管停车 → 确认回底';
+ '停稳取像 + 测距 114–123 mm → 锁定合爪 → '+(pump?'开泵上升 → 顶部关泵':'无水上升')+' → 开爪 → 回降并前行 → 后侧见管停车 → 确认回底';
 }
 for(const k of ['speed','pct','wet','route'])$(k).oninput=plan;
 function mount(){
@@ -191,14 +186,19 @@ function show(s){
  $('phase').textContent=last==null?'等待双板状态':history?'上次任务中止 · '+(faults[f]||'请检查设备'):phases[p]+' '+(faults[f]||'');
  $('meter').textContent='本段 '+d+' mm · 滑台 '+s.position+' 脉冲 · 泵'+(s.flags&256?'开':'关')+' · 台架码 '+s.reason;
  const [cam,x]=s.sight||[-1,999],z=s.ranges||[],mm=i=>z[i]>0?z[i]:'—';
- if(busy&&!stop&&lease&&(cam===0||cam===1)){
+ if(busy&&!stop&&lease&&(camera.key===lease||cam!==activeCamera)&&(cam===0||cam===1)){
   if(cam!==activeCamera)vision.present(null);
   activeCamera=cam;camera.follow(cam,lease);
  }
- if(busy&&x===997&&[2,3,4,11,12,13,14].includes(p))$('phase').textContent+=' · 停车等待新帧';
+ const loc=[4,11,13,14].includes(p);
+ if(busy&&!checking&&$('video').checked){
+  $('visionResult').setAttribute('data-aligned','false');
+  $('visionResult').textContent=p>=5&&p<=8?'定位完成 · 按标定行程执行':phases[p];
+  $('visionInfo').textContent=loc?'以车端采集时间为准':p===12?'前侧测距接管':'画面仅供观察';
+ }
  const off=cam===0?x-2000:x;
  $('feedback').textContent='前侧 '+mm(1)+' · 作业 '+mm(0)+' · 后侧 '+mm(2)+' mm'+
- (!busy||cam<0?'':' ｜ '+(cam?'作业':'前方')+'相机 '+(x===997?'等待新帧':x===999?'等待有效帧':off===998?'无目标':off===-498?'左侧入画':'偏移 '+(off/10).toFixed(1)+'%'));
+ (!busy||!loc||cam<0?'':' ｜ '+(cam?'作业':'前方')+'相机 '+(x===997?'待图像更新':x===999?'等待有效帧':off===998?'无目标':off===-498?'左侧入画':'偏移 '+(off/10).toFixed(1)+'%'));
  const issue=last==null||!fresh?'等待配套双板状态':s.estop?'急停已触发':!bottom?limit:
  !(s.config&2)||!s.high||!open||!close?'请先完成并保存标定':s.encoders?.mode!==2||s.encoders.fault_mask?'请检查四轮 PID':
  s.owner||![0,1,8,9].includes(s.state)?'请先退出已有台架会话':'';
@@ -236,16 +236,18 @@ async function run(){
  await checkTarget(activeCamera,8000);
  guard();const a=await api('/api/spray',{op:1,arg:0});own=true;
  for(let k=0;;k++){
-  await sleep(100);guard();const s=await api('/api/spray');guard();
+  await sleep(100);guard();let s;
+  try{s=await api('/api/spray')}catch(e){if(k<2&&!e.status)continue;throw e}
+  guard();
+  if(s.enter_failed_seq===a.seq)throw Error('台架进入超时');
   if(s.ack===a.seq&&s.state===1&&s.result===1&&!(s.flags&4096))break;
   if(k>=12)throw Error('台架未确认');
  }
  const cmd=op=>api('/api/spray',{op,token:a.token,seq:++seq,preview_key:lease,...(op===2?{}:{hz,pct}),arg:op===2?0:n+speed*2048+(front?8192:0)});
- // Recheck after the bench ACK. Never replay a start on lost ACK.
- const deadline=performance.now()+3200;
+ // Only retry an explicit pre-dispatch rejection. Never replay a lost ACK.
  let job;
  for(let i=0;;i++){
-  await checkTarget(activeCamera,deadline-performance.now());guard();
+  guard();
   try{job=await cmd(op);break}
   catch(e){if(!e.stale||i>=2)throw e;guard();msg(e.message);await sleep(100)}
  }
@@ -253,29 +255,41 @@ async function run(){
  while(true){
   await sleep(180);guard();
   let s;
-  try{s=await cmd(2)}catch{guard();s=await api('/api/spray')}
-  guard();show(s);
-  if(!s.available||!s.tree[0])throw Error('双板状态过期');
-  if(s.ack===job.seq&&s.result===2)throw Error('启动被拒绝，请核对传感器与标定');
-  if(!s.state||s.state===9){
-   if(!s.state&&s.tree[1]!==9&&s.ack===job.seq){
-    await sleep(200);guard();const final=await api('/api/spray');show(final);
-    if(final.tree[1]!==9)throw Error('尚未确认完成');
-   }
-   own=false;if(s.ack!==job.seq||s.state===9)msg('已中止 · '+(faults[s.tree[2]]||'请复核状态'));break;
+  try{s=await cmd(2)}catch(e){
+   guard();
+   // A heartbeat can be renewed after a lost response. Do not replay a start.
+   if(e.status)s=await api('/api/spray');
+   else try{s=await cmd(2)}catch(last){if(!last.status)throw last;guard();s=await api('/api/spray')}
   }
-  if((!s.owner||s.ack!==job.seq)&&performance.now()>until)throw Error('启动未确认');
+  guard();
+  if(!s.available||!s.tree?.[0]||s.estop)throw Error(s.estop?'急停已触发':'双板状态过期');
+  if(s.ack!==job.seq){
+   if(performance.now()>until)throw Error('启动未确认');
+   continue;
+  }
+  if(s.result===2)throw Error('启动被拒绝，请核对传感器与标定');
+  if((s.state===0&&s.tree[1]!==9)||(s.state===9&&s.tree[1]!==10)){
+   await sleep(200);guard();s=await api('/api/spray');guard();
+   if(!s.available||!s.tree?.[0]||s.ack!==job.seq||s.estop)throw Error('结束状态未确认');
+  }
+  show(s);
+  if(s.state===9){own=false;msg('已中止 · '+(faults[s.tree[2]]||'请复核状态'));break}
+  if(s.state===0){
+   if(s.tree[1]!==9||s.result!==1)throw Error('尚未确认完成');
+   own=false;break;
+  }
+  if(!s.owner)throw Error('控制会话已结束');
  }
  }catch(e){
   if(own&&!stop)try{await api('/api/stop',{})}catch{msg('未收到停止确认，请立即使用硬件急停');return}
   if(!stop)msg(e.message+(own?'，请确认车辆已停':'，本次未启动'));
  }finally{
   checking=false;
-  if(stop||own||!$('video').checked||document.hidden||!camera.key||activeCamera!==slot()){
+  if(!$('video').checked||document.hidden){
    await release();$('video').checked=false;$('previewPanel').hidden=true;
   }
   for(const key of ['ticks','speed','wet','safe','zero','read'])$(key).disabled=false;
-  snapshot=null;busy=false;$('pct').disabled=$('route').disabled=false;$('wet').checked=false;$('safe').checked=false;
+  snapshot=null;busy=false;$('pct').disabled=$('route').disabled=false;$('wet').checked=false;$('safe').checked=false;plan();
  }
 }
 $('start').onclick=run;

@@ -22,13 +22,16 @@ static bool busy(void){return false;}
 static void halt(void){busy_to=0;}
 static uint16_t limits(void){return fake_limits;}
 static uint16_t completed(void){return partial_hit?burst-10:burst;}
-static const spray_outputs_t spray_io={slide,state,send_servo,busy,halt,NULL,limits,completed};
+static bool homing_first;
+static spray_profile_t flash;
+static bool save_profile(const spray_profile_t *pr){flash=*pr;return true;}
+static const spray_outputs_t spray_io={slide,state,send_servo,busy,halt,save_profile,limits,completed};
 #include "../stm32/App/single_tree.h"
 enum scenario { DRY, WET, NO_TAIL, LOST_LINK, REPEAT_IMAGE, MISSING_DEPTH, WHEEL_FAULT,
                 ESTOP, STOP, EARLY_HIT, STUCK_LOW, BAD_BUS, OVERSHOOT, LOST_LOW,
                 REPEAT_RANGE, REPEAT_REAR, TAIL_DROPOUT, REVERSE, BAD_SERVO, BOTH_LIMITS, NO_TARGET, DUP_LINK, DROP_DURING_WET, DROP_DEPART, OVERSPEED,
                 FRONT_OK, FAR, NEAR, EXCESS, NO_EDGE, NO_FRONT, BAD_HANDOFF,
-                FROZEN_WORK, WRONG_TURN, BAD_DEPTH_UP, STALE_FRONT, EARLY_FRONT, NEAR_FINAL, UNSTABLE_RANGE, EMPTY_WORK, LOST_TRANSFER, FRONT_DRY, MAX_RIGHT, MAX_LEFT, GAP_FRONT, GAP_WORK, FREEZE_MOVING, GAP_DISCONNECT, GAP_BAD_TARGET, GAP_WRONG_CAMERA };
+                FROZEN_WORK, WRONG_TURN, BAD_DEPTH_UP, FRONT_ECHO_FIRST, BRIEF_BLANK, LATE_WORK_VIEW, LATE_RANGE, STOP_WET, BLOCKED_EXIT, EDGE_START, SLOW_CAMERA, BLIND_COATING, LATE_PARKED, OLD_PARKED, SEEK_DARK, STALE_FRONT, EARLY_FRONT, NEAR_FINAL, UNSTABLE_RANGE, EMPTY_WORK, LOST_TRANSFER, FRONT_DRY, MAX_RIGHT, MAX_LEFT, GAP_FRONT, GAP_WORK, FREEZE_MOVING, GAP_DISCONNECT, GAP_BAD_TARGET, GAP_WRONG_CAMERA };
 static int custom_hz,custom_pct;
 static bool delayed_release,contact_on_return,early_return;
 static void run(enum scenario s,int travel){
@@ -40,10 +43,30 @@ static void run(enum scenario s,int travel){
     partial_hit=false;tree=(struct tree_session){0};
     for(unsigned i=0;i<4;i++)wheel_cps[i]=0;
     rc_control_init(&control,0);
-    spray=(spray_bench_t){.stored={travel,1700,2000,false,100}};
-    if(delayed_release)spray.release_pulses=896;
+    spray=(spray_bench_t){.stored={travel,1700,2000,false,100,delayed_release?896:0}};
     rc_frame_t enter={RC_SPRAY,1,RC_SPRAY_ENTER,0};
+    if(homing_first){
+        /* Keep the calibrated jaw pair, remeasure the lift, then simulate a cold boot. */
+        spray.stored.travel=travel-128;
+        spray_command(&spray,&spray_io,&enter,1500,0);
+        rc_frame_t home={RC_SPRAY,2,RC_SPRAY_AUTO_LIMITS,0};
+        spray_command(&spray,&spray_io,&home,1500,0);
+        for(tick=10;tick<30000u && spray_homing(&spray);tick+=10){
+            int physical=spray.position+(tick>=busy_to?spray.slide_delta:0);
+            fake_limits=physical<=0?21:physical>=travel?42:0;
+            if(tick%100==0){
+                rc_frame_t hb={RC_SPRAY,(uint8_t)(3+tick/100),RC_SPRAY_HEARTBEAT,0};
+                spray_command(&spray,&spray_io,&hb,1500,tick);
+            }
+            spray_tick(&spray,&spray_io,false,tick);
+        }
+        assert(spray.state==SPRAY_CALIBRATE && flash.travel==travel && fake_limits==21);
+        assert(flash.opened==1700 && flash.closed==2000 && flash.release_pulses>0);
+        spray=(spray_bench_t){.stored=flash};
+        tick=busy_to=0;
+    }
     spray_command(&spray,&spray_io,&enter,1500,0);
+    if(homing_first)assert(spray.release_pulses==flash.release_pulses);
     for(unsigned i=0;i<3;i++)tree_read(i,-1,7,1,0);
     rc_frame_t start={RC_SPRAY,2,dry?RC_TREE_DRY:RC_TREE_WET,dry?6344:200};
     if(route)start.right|=8192;
@@ -66,18 +89,20 @@ static void run(enum scenario s,int travel){
         if(s!=LOST_LOW && spray.state==SPRAY_DONE)fake_limits=21;
         if(!(tick%100u)){
             uint16_t seq=(uint16_t)(1+tick/100u);
-            if(s!=REPEAT_RANGE || tree.phase!=VERIFY)
-                tree_read(0,s==MISSING_DEPTH || (s==BAD_DEPTH_UP && spray.pump)?141:
+            if((s!=REPEAT_RANGE || tree.phase!=VERIFY) && !(s==BLIND_COATING && tree.phase>=COATING && tree.phase<=PARKING))
+                tree_read(0,s==MISSING_DEPTH || (s==BAD_DEPTH_UP && spray.pump) ||
+                       (s==LATE_RANGE && tree.phase==VERIFY && tick-tree.since<1650u)?141:
                        s==NEAR_FINAL && tree.phase==VERIFY?108:117,
                        route && tree.phase>=FRONT && d<175?7:0,seq,tick);
             bool seen=route && tree.phase>=FRONT && s!=NO_FRONT && s!=NO_EDGE &&
                       d>=(s==EARLY_FRONT?12u:100u) && d<146;
+            if((s==BLIND_COATING && spray.pump) || (s==BLOCKED_EXIT && tree.phase==COATING))seen=true;
             tree_read(1,s==UNSTABLE_RANGE?(seq%2?201:189):s==MAX_RIGHT?204:s==MAX_LEFT?186:s==EXCESS?210:s==NEAR?189:(s==FAR || s==WRONG_TURN)?201:195,
                       s==BAD_BUS?256:seen?0:7,seq,tick);
             bool hit=tree.phase>=DEPART && tree.phase<=PARKING && d>=65 && d<154 && s!=NO_TAIL;
             if(s==EARLY_HIT && tree.phase==DEPART)hit=true;
-            if(s==TAIL_DROPOUT && tree.hits)hit=false;
-            if(s!=REPEAT_REAR || !tree.hits)tree_read(2,hit?195:-1,hit?0:7,seq,tick);
+            if(s==TAIL_DROPOUT && (tree.phase==PASSING || tree.phase==PARKING))hit=false;
+            if(s!=REPEAT_REAR || (tree.phase!=PASSING && tree.phase!=PARKING))tree_read(2,hit?195:-1,hit?0:7,seq,tick);
         }
         if(!(tick%50u)){
             const int16_t error=s==OVERSHOOT?100:(d<9?-160:0);
@@ -91,10 +116,25 @@ static void run(enum scenario s,int travel){
                     v.right=(int16_t)(s==FROZEN_WORK?17:tick/250u-12u);
                 }
             }
+            if(s==FRONT_ECHO_FIRST && tree.phase==FRONT && d>=30)v.left=2270;
+            if(s==BRIEF_BLANK && tree.phase==FRONT && d>=15u && !(tick%250u) && !gap)gap=tick;
+            if(s==BRIEF_BLANK && gap && tick-gap<450u)v.left=2998;
+            if(s==LATE_WORK_VIEW && tree.phase==TRANSFER)v.left=998;
+            if(s==EDGE_START && tree.phase==FRONT)v.left=2310;
+            if(s==SLOW_CAMERA && (tree.phase==FRONT || tree.phase==TRANSFER))v.type=RC_TREE_SLOW;
+            if(tree.phase==VERIFY && s!=OLD_PARKED){
+                v.type=RC_TREE_PARKED;
+                if(s==LATE_RANGE && tick-tree.since>=350u)v.left=997;
+                if(s==LATE_PARKED){
+                    if(tick-tree.since<1250u)v.left=997;
+                    else v.right=(int16_t)((tree.since+1250u)/250u);
+                }
+            }
+            if((s==SEEK_DARK && tree.phase==SEEK) || (s==BLIND_COATING && tree.phase>=COATING && tree.phase<=PARKING))v.left=997;
             if(s>=GAP_FRONT && !gap && tree.moving &&
                ((s==GAP_WORK && tree.phase==TRANSFER && d>=113u) ||
                 (s!=GAP_WORK && tree.phase==FRONT && d>=15u)))gap=tick;
-            if(gap && (tick-gap<650u || s==FREEZE_MOVING))v.left=997;
+            if(s!=BRIEF_BLANK && gap && (tick-gap<650u || s==FREEZE_MOVING))v.left=997;
             if(gap && tick-gap>=650u && s==GAP_BAD_TARGET)v.left=999;
             if(gap && tick-gap>=650u && s==GAP_WRONG_CAMERA)v.left=0;
             if(s==DUP_LINK && tick>1600)v.seq=34;
@@ -116,11 +156,11 @@ static void run(enum scenario s,int travel){
         if(s==BOTH_LIMITS)fake_limits=63;
         if(s==WHEEL_FAULT && tree.moving)wheel_fault=2;
         if(s==ESTOP && spray.pump)control.estop=1;
-        if(s==STOP && tree.phase==PASSING)tree_receive(&(rc_frame_t){RC_STOP,0,0,0},tick);
+        if((s==STOP && tree.phase==PASSING) || (s==STOP_WET && spray.pump))tree_receive(&(rc_frame_t){RC_STOP,0,0,0},tick);
         spray_guard(&spray,&spray_io,control.estop,tick);
         rc_control_tick(&control,tick);
         if(tree_active())tree_tick(tick);
-        if(gap && tick-gap<700u)assert(!control.armed && !control.output[0] && !control.output[1] && !spray.pump);
+        if(gap && tick-gap<(s==BRIEF_BLANK?450u:650u))assert(!control.armed && !control.output[0] && !control.output[1] && !spray.pump);
         if(spray.position>high_water)high_water=spray.position;
         if(spray.pump){wet=true;assert(spray.state==SPRAY_ASCEND && !control.armed && !dry);}
         if(control.output[0]){
@@ -131,6 +171,7 @@ static void run(enum scenario s,int travel){
                 turned=true;
             }
             if(tree.phase==SEEK && control.target[0]==18)slowed=true;
+            if(s==SLOW_CAMERA && tree.phase==FRONT)assert(control.target[0]<=10);
             assert(tree.phase!=PASSING && tree.phase!=PARKING && tree.phase!=MEASURE);
             assert(servo_position==1700 && !spray.pump);
             if(spray.state==SPRAY_RETURN)overlap=true;
@@ -149,8 +190,8 @@ static void run(enum scenario s,int travel){
     }
     if(s==STUCK_LOW)assert(tree.error==T_BASE);
     if(s==LOST_LOW)assert(tree.error==T_RETURN_LOW);
-    if(s==GAP_FRONT || s==GAP_WORK || s==WET || dry || s==FRONT_OK || s==NEAR || s==FAR || s==MAX_LEFT || s==MAX_RIGHT){
-        if(route)assert(measured && slowed && turned==(s==NEAR || s==FAR || s==MAX_LEFT || s==MAX_RIGHT));
+    if(s==FRONT_ECHO_FIRST || s==BRIEF_BLANK || s==LATE_WORK_VIEW || s==LATE_RANGE || s==TAIL_DROPOUT || s==REPEAT_REAR || s==BAD_DEPTH_UP || s==EDGE_START || s==SLOW_CAMERA || s==BLIND_COATING || s==LATE_PARKED || s==SEEK_DARK || s==GAP_FRONT || s==GAP_WORK || s==WET || dry || s==FRONT_OK || s==NEAR || s==FAR || s==MAX_LEFT || s==MAX_RIGHT){
+        if(route)assert(measured && (slowed || s==FRONT_ECHO_FIRST) && turned==(s==NEAR || s==FAR || s==MAX_LEFT || s==MAX_RIGHT));
         assert(tree.phase==COMPLETE && moved && wet==!dry && overlap && last>=65 && last<70);
         assert(park_before_low==(high_water>3*spray.hz));
         assert(high_water==travel*(custom_hz?custom_pct:100)/100);
@@ -164,8 +205,10 @@ static void run(enum scenario s,int travel){
         if(s==FROZEN_WORK || s==STALE_FRONT || s==FREEZE_MOVING)assert(tree.error==T_FRAME_EXPIRED);
         if(s==BAD_HANDOFF || s==LOST_TRANSFER || s==EMPTY_WORK || s==GAP_BAD_TARGET || s==GAP_WRONG_CAMERA)
             assert(tree.error==T_CAMERA);
-        if(s==BAD_DEPTH_UP)assert(wet && tree.error==T_DEPTH);
-        if(s==TAIL_DROPOUT)assert(tree.error==T_TAIL);
+        if(s==STOP_WET)assert(wet && tree.error==T_STOP);
+        if(s==BLOCKED_EXIT)assert(wet && tree.error==T_RANGE);
+        if(s==OLD_PARKED)assert(!wet && tree.error==T_FRAME_EXPIRED);
+        if(s==EARLY_HIT || s==NO_TAIL)assert(tree.error==T_TAIL);
     }
 }
 int main(void){
@@ -174,6 +217,7 @@ int main(void){
     run(WET,9000);
     early_return=true;run(DRY,9000);
     delayed_release=contact_on_return=early_return=false;
+    homing_first=true;run(WET,8960);homing_first=false;
     run(WET,75000);
     custom_hz=4275;custom_pct=75;run(FRONT_OK,12000);
     custom_hz=3601;custom_pct=50;run(DRY,18000);

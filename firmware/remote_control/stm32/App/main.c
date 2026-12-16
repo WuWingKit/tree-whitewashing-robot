@@ -498,7 +498,7 @@ void robot_control_poll(void) {
 #ifdef TREE_SINGLE
                         /* A newly acknowledged bench session supersedes a past job. */
                         if(frame.left==RC_SPRAY_ENTER && spray.last_command==frame.seq &&
-                           spray.result==RC_SPRAY_OK && !tree_active())tree=(struct tree_session){0};
+                           spray.result==RC_SPRAY_OK && !tree_active())tree=(struct tree_session){.phase=IDLE};
 #endif
                     }
                     continue;

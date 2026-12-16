@@ -39,7 +39,7 @@ static void command(int16_t op,int16_t arg) {
     const rc_frame_t c={RC_SPRAY,++seq,op,arg};spray_command(&b,&io,&c,1500,now);
 }
 static void setup(void) {
-    b=(spray_bench_t){.state=SPRAY_OFF,.stored={1000,1600,1200,true,0}};
+    b=(spray_bench_t){.state=SPRAY_OFF,.stored={1000,1600,1200,true,0,0}};
     switches=(rc_slide_limits_t){0};pulses=(rc_slide_pulses_t){0};
     now=100;seq=0;physical=350;span=1000;saves=servos=stops=0;
     jam_low=jam_high=refuse_save=false;sample();command(RC_SPRAY_ENTER,0);
@@ -94,6 +94,14 @@ int main(void) {
         record.direction=spray_record_settings(&profile);assert(spray_record_decode(&record,&profile));
         assert(profile.work_percent==ratio && profile.travel==12345);
     }
+    record.format=SPRAY_FLASH_FORMAT_V2;
+    assert(spray_record_decode(&record,&profile) && !profile.release_pulses);
+    record.direction|=1u<<16;assert(!spray_record_decode(&record,&profile));
+    record.format=SPRAY_FLASH_FORMAT;profile.release_pulses=896;
+    record.direction=spray_record_settings(&profile);
+    assert(spray_record_decode(&record,&profile) && profile.release_pulses==896);
+    record.direction=7201u<<16|75u<<8;assert(!spray_record_decode(&record,&profile));
+    record.direction=75u<<8;
     record.direction|=4;assert(!spray_record_decode(&record,&profile));
     record.direction=60u<<8;assert(!spray_record_decode(&record,&profile));
     record.commit=0xffffffffu;assert(!spray_record_decode(&record,&profile));
@@ -107,7 +115,10 @@ int main(void) {
     assert(b.low_set && spray_ready(&b) && written.travel==span && saves==1 && hz==3600 && servos==0);
     assert(b.release_pulses>0 && b.release_pulses<=256 && limits()==21);
     const uint16_t release=b.release_pulses;
-    command(RC_SPRAY_EXIT,0);command(RC_SPRAY_ENTER,0);
+    assert(written.release_pulses==release);
+    command(RC_SPRAY_EXIT,0);
+    b=(spray_bench_t){.stored=written}; /* power cycle: RAM is gone */
+    command(RC_SPRAY_ENTER,0);
     assert(b.release_pulses==release && limits()==21 && !b.low_set);
     command(RC_SPRAY_MARK_LOW,0);
     assert(spray_ready(&b));
@@ -176,6 +187,25 @@ int main(void) {
     assert(b.high==span && spray_work_end(&b)==750 && !b.low_set && !spray_ready(&b));
     command(RC_SPRAY_AUTO_DRY,1200);
     assert(b.result==RC_SPRAY_REJECTED && b.state==SPRAY_CALIBRATE && !servos);
+    /* The contact can close exactly on the last timer period. In that
+     * case the pulse driver reports IDLE, not a truncated LIMIT burst. */
+    for(unsigned mode=0;mode<4;mode++) {
+        setup();
+        const bool down=mode==1;
+        physical=down?64:span-64;
+        b.state=down?SPRAY_RETURN:SPRAY_ASCEND;
+        b.slide_at=b.cycle_end=now+1000;
+        b.position=down?80:(mode==2?650:920);
+        b.work_percent=mode==3?75:100;
+        if(mode==3)b.position=670;
+        b.slide_delta=down?-64:64;
+        assert(start(down,64,3600));
+        for(unsigned n=0;n<16;n++)tick(false);
+        assert(!pulses.active && !pulses.limited && !b.pump);
+        if(mode==0)assert(b.state==SPRAY_OPEN_TOP && b.position==span);
+        if(mode==1)assert(b.state==SPRAY_DONE && b.position==0);
+        if(mode>=2)assert(b.state==SPRAY_FAULT && b.reason==SPRAY_STOP_LIMIT);
+    }
     puts("Slide limits: NC debounce, homing, ratio settings, partial pulse accounting, slide-only save, reload and claw preservation passed.");
     return 0;
 }

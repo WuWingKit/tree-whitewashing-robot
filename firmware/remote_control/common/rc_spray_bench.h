@@ -26,6 +26,7 @@ typedef struct {
     uint16_t opened, closed;
     bool up_a;
     uint8_t work_percent; /* zero is a legacy profile: 100% */
+    uint16_t release_pulses; /* measured clearance of the NC lower switch */
 } spray_profile_t;
 
 typedef struct {
@@ -50,7 +51,7 @@ typedef struct {
     uint8_t result, reason, hold_mode;
     uint8_t work_percent;
     int32_t seek_pulses, measured;
-    uint16_t release_pulses, pending_release; /* RAM only, no flash format change */
+    uint16_t release_pulses, pending_release;
     uint32_t seek_end;
     bool low_set, up_a, servo_pending, servo_known, wet, pump;
 } spray_bench_t;

@@ -161,7 +161,7 @@ static bool analyze(uint8_t *jpeg,size_t *length,size_t capacity,unsigned slot,u
         memcpy(display.rgb,rgb,3u*n);memcpy(display.mask,mask,n);
         display.width=context.width;display.height=context.height;display.camera=slot+1;
         display.epoch=session;display.sequence=sequence;display.source_ms=source_ms;
-        display.found=found;display.aligned=rc_visual_centered(&center,start);
+        display.found=found;display.aligned=rc_visual_preview_aligned(&center,start);
         xSemaphoreGive(display_ready);
     }
     return true;
@@ -278,7 +278,7 @@ extern "C" size_t brown_vision_copy_with_age(unsigned slot,uint8_t *jpeg,size_t 
     if(!worker_started || slot>1u || !jpeg || !sequence || requested_camera.load()!=slot+1u ||
        xSemaphoreTake(image_lock,pdMS_TO_TICKS(5))!=pdTRUE)return 0;
     const uint32_t now=(uint32_t)(esp_timer_get_time()/1000);
-    size_t length=latest_epoch==epoch.load() && latest_camera==slot+1u && now-latest_source_ms<=1500u && latest_length<=capacity?latest_length:0;
+    size_t length=latest_epoch==epoch.load() && latest_camera==slot+1u && now-latest_source_ms<RC_VISUAL_STILL_MS && latest_length<=capacity?latest_length:0;
     if(length){memcpy(jpeg,latest_jpeg,length);*sequence=latest_sequence;if(age_ms)*age_ms=now-latest_source_ms;}
     xSemaphoreGive(image_lock);return length;
 }

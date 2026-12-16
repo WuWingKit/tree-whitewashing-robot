@@ -47,7 +47,10 @@ static void consume_frame(const camera_packet_t *p, int64_t now)
 {
     if (!enabled || (hub_detected && (status_generation!=command_generation ||
         active_port!=selected_slot+1u || (!!(p->flags&CAMERA_LINK_SECOND_PORT))!=selected_slot))) { partial = 0; return; }
-    if (p->offset == 0) { partial = 0; frame_id = p->frame; }
+    // A JPEG crossing the stop boundary is not a new stationary observation.
+    // The single SPI receiver owns this timestamp until the final packet.
+    static int64_t first_packet_ms;
+    if (p->offset == 0) { partial = 0; frame_id = p->frame; first_packet_ms = now; }
     if (p->frame != frame_id || p->offset != partial || !p->length ||
         p->length > CAMERA_LINK_MAX_JPEG - partial) {
         ++bad_packets; partial = 0; return;
@@ -58,7 +61,7 @@ static void consume_frame(const camera_packet_t *p, int64_t now)
         if (camera_is_jpeg(assembling, partial)) {
             uint8_t *old = completed;
             completed = assembling; assembling = old;
-            frame_len = partial; frame_ms = now; ++frames[selected_slot];
+            frame_len = partial; frame_ms = first_packet_ms; ++frames[selected_slot];
         } else ++bad_packets;
         partial = 0;
     }
