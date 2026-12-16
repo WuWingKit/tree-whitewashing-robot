@@ -498,6 +498,13 @@ void pushTask(void *) {
     };
     for (;;) {
         hotspot::tick(millis());
+        if(otaPushState.load()!=PUSH_RUNNING) {
+            if(h) {esp_http_client_cleanup(h);h=nullptr;}
+            unsigned requested=PUSH_YIELD;
+            otaPushState.compare_exchange_strong(requested,PUSH_IDLE);
+            delay(20);
+            continue;
+        }
         const uint32_t epoch=stationEpoch.load();
         const bool online=network();
         const uint32_t now=millis();

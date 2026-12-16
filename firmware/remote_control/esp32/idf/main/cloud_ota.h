@@ -13,6 +13,23 @@ OtaJob maintenanceJob{};
 OtaTrial trial{};
 bool bootTrial=false;
 uint32_t cloudOtaCheckedAt=0;
+// The S3 can run out of internal TLS memory on a third simultaneous
+// handshake. Only pushTask may close its own HTTPS handle. Leave the
+// command link alive and request the upload buffer only during maintenance.
+enum { PUSH_RUNNING, PUSH_YIELD, PUSH_IDLE };
+std::atomic<unsigned> otaPushState{PUSH_RUNNING};
+struct OtaTlsWindow {
+    OtaTlsWindow() {
+        otaPushState.store(PUSH_YIELD);
+        const uint32_t start=millis();
+        while(otaPushState.load()!=PUSH_IDLE && fresh(millis(),start,1600)) {
+            sendFrame(RC_STOP);
+            receiveSTM();
+            delay(10);
+        }
+    }
+    ~OtaTlsWindow() {otaPushState.store(PUSH_RUNNING);}
+};
 char finishedOta[33]={};
 uint32_t otaOffered=0,otaTaken=0;
 unsigned otaGate=0;
@@ -150,6 +167,7 @@ void cloudOtaTick(uint32_t now) {
         const auto *running=esp_ota_get_running_partition();
         if(running->address!=trial.address) {
             if(network()) {
+                OtaTlsWindow window;
                 const int result=reportOta(trial.id,"failed","ESP32 rolled back to previous firmware");
                 if(result==204 || result==404) clearOtaTrial();
             }
@@ -159,6 +177,8 @@ void cloudOtaTick(uint32_t now) {
             if(esp_ota_get_state_partition(running,&state)==ESP_OK &&
                (state==ESP_OTA_IMG_VALID || (state==ESP_OTA_IMG_PENDING_VERIFY &&
                 esp_ota_mark_app_valid_cancel_rollback()==ESP_OK))) {
+                OtaTlsWindow window;
+                if(!cloudOutputsStopped()) return;
                 const int result=reportOta(trial.id,"confirmed");
                 if(result==204 || result==404) clearOtaTrial();
             }
@@ -188,15 +208,17 @@ void cloudOtaTick(uint32_t now) {
     if(!otaFromCloud || fresh(now,otaPreparedAt,500)) return;
     const bool stopped=cloudOutputsStopped() && sensorMaintenanceReady();
     if(!stopped && fresh(now,otaPreparedAt,8000)) return;
+    OtaTlsWindow window;
+    const bool ready=stopped && cloudOutputsStopped();
     if(maintenanceJob.stm32) {
-        const char *error=stopped?updateStm32(maintenanceJob):"STM32 or camera stop not confirmed";
+        const char *error=ready?updateStm32(maintenanceJob):"STM32 or camera stop not confirmed";
         memcpy(finishedOta,maintenanceJob.id,sizeof finishedOta);
         if(error) reportOta(maintenanceJob.id,"failed",error);
         otaFromCloud=otaLocked=false;
         return;
     }
     const auto *partition=esp_ota_get_next_update_partition(nullptr);
-    const char *error=stopped?writeOta(maintenanceJob,partition):"STM32 or camera stop not confirmed";
+    const char *error=ready?writeOta(maintenanceJob,partition):"STM32 or camera stop not confirmed";
     if(!error) {
         OtaTrial saved{};
         memcpy(saved.id,maintenanceJob.id,sizeof saved.id);saved.address=partition->address;
