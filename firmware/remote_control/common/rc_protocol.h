@@ -22,6 +22,9 @@ extern "C" {
  * + 256*fault, right=millimetres for the current leg. No PWM in either. */
 /* Single-tree V2. One CRC-protected start (no separate settings packet).
  * left=Hz, right=ticks [0:10], fraction index 1..3 [11:12], front [13], wet [14].
+ * Configured RC_DEMO_PREPARE and RC_DEMO_JOB also accept zero ticks:
+ * timed filming only, no distance creep. With zero ticks a direct job must
+ * have zero back/exit times and may not drive. Normal navigation needs ticks.
  * PROFILE: seq=active cycle Hz (0 idle), left/right=saved servo endpoints. */
 /* 0.7.63: only a post-stop image may authorize coating. Distinct profile
  * ID keeps a mixed pair from accepting a new job through the web panel. */

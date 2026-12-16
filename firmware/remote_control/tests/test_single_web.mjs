@@ -1,16 +1,25 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-const html=fs.readFileSync(new URL('../../../software/spray_bench/single.html',import.meta.url),'utf8');
+import {gunzipSync} from 'node:zlib';
+const packed=process.argv.includes('--packed');
+function asset(header,symbol){
+ const source=fs.readFileSync(new URL('../esp32/RemoteControl/'+header,import.meta.url),'utf8');
+ const line=source.split('\n').find(l=>l.includes(' '+symbol+'[] PROGMEM='));
+ assert(line,'Run tools/build_integrated.py first');
+ return gunzipSync(Buffer.from(line.match(/\{([\d,]+)\}/)[1].split(',').map(Number))).toString('utf8');
+}
+const html=packed?asset('bench_ui.h','SINGLE_TREE_HTML'):fs.readFileSync(new URL('../../../software/spray_bench/single.html',import.meta.url),'utf8');
 const js=html.match(/<script>([\s\S]+)<\/script>/)[1];
 const scripts=['camera-preview.js','vision-preview.js'].map(name=>{
  assert(html.includes('src="/'+name+'"'));
- return fs.readFileSync(new URL('../esp32/RemoteControl/'+name,import.meta.url),'utf8');
+ return packed?asset('web_ui.h',name.startsWith('camera')?'CAMERA_PREVIEW_JS':'VISION_PREVIEW_JS'):fs.readFileSync(new URL('../esp32/RemoteControl/'+name,import.meta.url),'utf8');
 });
 assert.match(html,/id="cameraChannelSwap"/);
 assert.match(html,/data-channel-order="swap-rb"/);
 assert.match(html,/data-rotation="180"/);
 assert.doesNotMatch(js,/camera\.jpg|createObjectURL/);
+assert.doesNotMatch(html,/直推|id="(?:zero|read|safe|odometry)"/);
 async function test(mode) {
  const front=mode.startsWith('front');
  const calls=[],el={},get=id=>id==='cameraFront'?null:el[id]??={
@@ -61,13 +70,16 @@ async function test(mode) {
    if(op===23||op===24){
     assert.equal(options.body.get('demo'),mode==='demo'||mode==='staged'?'1':'0');
     if(mode==='demo'||mode==='staged'){
+     if(mode==='demo'){
+      for(const key of ['ms0','ms1'])assert.equal(options.body.get(key),'0');
+     }else{
      assert.equal(options.body.get('ms0'),'1000');assert.equal(options.body.get('pwm0'),'200');
      assert.equal(options.body.get('ms1'),'1000');assert.equal(options.body.get('pwm1'),'200');
-     assert.equal(options.body.get('ms2'),'3000');assert.equal(options.body.get('pwm2'),'200');
+     assert.equal(options.body.get('ms2'),'3000');assert.equal(options.body.get('pwm2'),'200');}
      assert.equal(options.body.get('prepare'),mode==='staged'?'1':'0');
     }
     assert.equal(options.body.get('pct'),'75');assert.equal(options.body.get('hz'),mode==='dry'?'7200':'3600');
-    assert.equal(options.body.get('preview_key'),'14');assert.equal(options.body.get('token'),'789');assert.equal(options.body.get('arg'),mode==='dry'?'6344':front?'8392':'200');
+    assert.equal(options.body.get('preview_key'),'14');assert.equal(options.body.get('token'),'789');assert.equal(options.body.get('arg'),mode==='dry'?'6344':front?'8392':mode==='demo'||mode==='staged'?'0':'200');
     if(mode==='staleOnArrival' && calls.filter(x=>x===23).length===1)
      return {ok:false,status:409,json:async()=>({await_frame:true,error:'等待新识别帧'})};
     if(['lostAfterEnter','frontLeft','missing','behind','null'].includes(mode))
@@ -78,6 +90,8 @@ async function test(mode) {
    if(mode==='readGap'&&!op&&path==='/api/spray'&&state.state===1&&!beats++)throw TypeError('read gap');
    if(op===2&&mode==='oldTerminal'&&!beats++)
     return {ok:true,json:async()=>({...state,state:0,ack:11,tree:[1,9,0,80,6]})};
+   if(op===2&&(mode==='timeout2'||(mode==='timeout1'&&!beats++)))throw Object.assign(Error('signal is aborted without reason'),{name:'AbortError'});
+   if(op===2&&mode==='fault')return {ok:true,json:async()=>({...state,state:9,reason:10,tree:[1,10,8,0,80]})};
    if(op===2&&mode==='estop')state.estop=true;
    if(op===2&&mode==='hidden'){document.hidden=true;document.onvisibilitychange()}
    if(op===2&&mode==='heartbeat'&&!beats++)throw TypeError('lost reply');
@@ -137,7 +151,7 @@ async function test(mode) {
    assert.equal(get('cameraImage').hidden,false);
   }
  }
- get('pct').value='75';get('safe').checked=mode!=='unchecked';get('ticks').value='200';get('speed').value=mode==='dry'?'7200':'3600';get('wet').checked=mode==='wet';
+ get('pct').value='75';get('ticks').value=['noScale','demo','staged'].includes(mode)?'':'200';get('speed').value=mode==='dry'?'7200':'3600';get('wet').checked=mode==='wet';
  if(mode==='invalidHz')get('speed').value='7201';
  if(mode==='invalidPct')get('pct').value='65';
  const click=get(mode==='staged'?'prepareDemo':'start').onclick;await Promise.all([click(),click()]);
@@ -146,6 +160,12 @@ async function test(mode) {
  if(mode==='staged'){
   assert.equal(calls.filter(x=>x==='/api/demo/go').length,1);
   assert.equal(calls.filter(x=>x===23).length,1);assert(continued);return;
+ }
+ if(mode==='fault'){assert.match(get('note').textContent,/限位异常/);return}
+ if(mode==='timeout2'){
+  assert.match(get('note').textContent,/局域网应答超时/);
+  assert.deepEqual(calls.filter(x=>typeof x==='number'),[1,23,2,2]);
+  assert(calls.includes('/api/stop'));return;
  }
  if(mode==='gap')assert(t>2100);
  if(mode==='staleOnArrival'){assert.deepEqual(calls.filter(x=>typeof x==='number'),[1,23,23,2]);return}
@@ -158,12 +178,12 @@ async function test(mode) {
   assert.deepEqual(calls.filter(x=>typeof x==='number'),[1,23]);
   assert(calls.includes('/api/stop'));return;
  }
- if(mode==='heartbeat'||mode==='oldTerminal'){assert.deepEqual(calls.filter(x=>typeof x==='number'),[1,23,2,2]);return}
- if(['multi','stale','expired','network','frontWrong','frontMulti','unchecked'].includes(mode))assert(!calls.includes(1));
+ if(mode==='timeout1'||mode==='heartbeat'||mode==='oldTerminal'){assert.deepEqual(calls.filter(x=>typeof x==='number'),[1,23,2,2]);return}
+ if(['multi','stale','expired','network','frontWrong','frontMulti','noScale'].includes(mode))assert(!calls.includes(1));
  else{
   assert.deepEqual(calls.filter(x=>typeof x==='number'),[1,mode==='wet'?24:23,2]);
   assert.equal(calls.includes('/api/stop'),mode==='reject'||mode==='hidden'||mode==='estop');
-  assert.equal(get('wet').checked,false);
+  assert.equal(get('wet').checked,mode==='wet');
  }
  if(video){
   assert(!calls.some(x=>String(x).includes('camera/stop')));
@@ -173,13 +193,9 @@ async function test(mode) {
   get('video').checked=false;await get('video').onchange();
  }
  if(mode==='frontSwitch'||mode==='front409')assert(frames.includes(1));
- if(mode!=='unchecked')assert(calls.at(-1).startsWith('/api/camera/stop?'));
+ if(mode!=='noScale')assert(calls.at(-1).startsWith('/api/camera/stop?'));
 }
-const modes=['resetOK','resetReject','resetOldAck','resetMoving','oldTerminal','readGap','estop','limits','oldBoard','invalidPct','invalidHz','gap','staleOnArrival','dry','wet','missing','behind','unchecked','reject','hidden','front','frontLeft','frontMulti','frontWrong',
+const modes=['demo','staged','timeout1','timeout2','fault','resetOK','resetReject','resetOldAck','resetMoving','oldTerminal','readGap','estop','limits','oldBoard','invalidPct','invalidHz','gap','staleOnArrival','dry','wet','missing','behind','noScale','reject','hidden','front','frontLeft','frontMulti','frontWrong',
  'multi','stale','expired','slow','null','warm','network','retry','heartbeat','lostAfterEnter','noAck','preview','frontSwitch','front409'];
 for(const m of modes)try{await test(m)}catch(e){console.error(m);throw e}
-console.log('single-tree UI:',modes.length,'scenarios passed');
-
-await test('demo');
-
-await test('staged');
+console.log(packed?'packed single-tree UI:':'single-tree UI:',modes.length,'scenarios passed');

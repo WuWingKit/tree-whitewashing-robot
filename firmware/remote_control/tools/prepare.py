@@ -1,9 +1,10 @@
 """Prepare the checked-in Keil project and optionally the ESP32 sketch.
 
-Python 3. Install zopfli and rjsmin for compact ESP32 web assets.
+Python 3 with zopfli. Run npm ci --prefix tools/web_min --ignore-scripts before ESP32 builds.
 """
 from pathlib import Path
 import argparse
+import subprocess
 import shutil
 import json
 import secrets
@@ -21,10 +22,17 @@ def web_gzip(content):
     from zopfli.gzip import compress
     return compress(content, numiterations=40)
 
+def jsmin(source):
+    # Keep global bindings and public property names shared across page scripts.
+    # Use the pinned local binary only. Never fetch dependencies while building.
+    terser = ROOT / "tools/web_min/node_modules/terser/bin/terser"
+    if not terser.exists() or not shutil.which("node"):
+        raise SystemExit("Install Node.js and run npm ci --prefix firmware/remote_control/tools/web_min --ignore-scripts from the repository root")
+    return subprocess.run(["node", str(terser), "--mangle", "--compress"],
+                          input=source, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                          check=True).stdout.strip()
+
 def web_content(content, suffix):
-    # Strip JavaScript comments/whitespace with a JS-aware tokenizer. Source
-    # files remain readable; do not rewrite HTML attributes or camera CSS.
-    from rjsmin import jsmin
     if suffix == '.js':
         return jsmin(content.decode('utf-8')).encode('utf-8')
     if suffix == '.html':

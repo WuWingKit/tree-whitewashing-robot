@@ -254,6 +254,16 @@ esp_err_t camera_spi_jpeg(httpd_req_t *req, unsigned slot)
     if (!len) { free(copy); return sensor_busy(req, "waiting for first STM32 JPEG"); }
     char n[32];
     snprintf(n, sizeof n, "%lu", (unsigned long)seq);
+    /* The preview already holds this frame. Avoid retransmitting a JPEG
+       while the USB camera catches up. The lease was renewed by the caller. */
+    char query[64], after[12];
+    if (httpd_req_get_url_query_str(req,query,sizeof query)==ESP_OK &&
+        httpd_query_key_value(query,"after",after,sizeof after)==ESP_OK && !strcmp(n,after)) {
+        free(copy);
+        httpd_resp_set_hdr(req,"Cache-Control","no-store");
+        httpd_resp_set_status(req,"204 No Content");
+        return httpd_resp_send(req,NULL,0);
+    }
     httpd_resp_set_hdr(req, "X-Frame-Seq", n);
     char age_text[32];
     snprintf(age_text, sizeof age_text, "%lld", (long long)age);

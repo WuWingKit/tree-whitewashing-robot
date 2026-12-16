@@ -18,7 +18,7 @@ const image = elements.get("cameraImage"), result = elements.get("visionResult")
 image.setAttribute("data-preview-id", "1");
 let state = {available: true, local_preview: true, local_camera: 1, camera: 2, detected: true, fresh: true,
   exact: true, ambiguous: false, centered: false, streak: 1, required_frames: 2,
-  center_x: 80, frame_center_x: 80, reference_x: 80, error_px: 0, band_permille: 30};
+  center_x: 80, frame_center_x: 80, reference_x: 80, error_px: 0, band_permille: 50};
 let now = 0, fail = false, poll;
 const requests = [];
 vm.runInNewContext(script, {
@@ -38,7 +38,7 @@ assert.match(result.textContent, /1\/2/);
 state.centered = true; state.streak = 2; await poll();
 assert.equal(result.getAttribute("data-aligned"), "true");
 assert.match(result.textContent, /仅提示/);
-assert.match(elements.get("visionInfo").textContent, /±3%/);
+assert.match(elements.get("visionInfo").textContent, /±5%/);
 for (const fields of [{fresh: false}, {exact: false}, {ambiguous: true}, {local_camera: 0}, {camera: 1}]) {
   const previous = {...state}; Object.assign(state, fields); await poll();
   assert.equal(result.getAttribute("data-aligned"), "false"); state = previous;
@@ -63,4 +63,4 @@ await poll(); assert.equal(result.getAttribute("data-aligned"), "true");
 fail = true; now = 1900; await poll();
 assert.equal(result.getAttribute("data-aligned"), "false"); assert.match(result.textContent, /过期/);
 assert.ok(requests.every(r => r.path === "/api/vision/status" && (!r.options.method || r.options.method === "GET")));
-console.log("PASS vision preview: front detection without alignment, camera-switch/hidden/stale gating, work +/-3% two-frame alignment, read-only requests");
+console.log("PASS vision preview: front detection without alignment, camera-switch/hidden/stale gating, work +/-5% two-frame alignment, read-only requests");

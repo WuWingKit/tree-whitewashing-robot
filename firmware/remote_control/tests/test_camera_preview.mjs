@@ -91,7 +91,11 @@ async function advance(ms) {
 
 const frameAt = (index, camera, lease = 123) => {
   const req = pending[index];
-  assert.equal(req.url, 'http://192.168.4.1:81/camera.jpg?id=' + camera + '&lease=' + lease);
+  const url=new URL(req.url);
+  if(index===5)assert.equal(url.searchParams.get('after'),'7');
+  if(index===4)assert.equal(url.searchParams.has('after'),false);
+  url.searchParams.delete('after');
+  assert.equal(url.href, 'http://192.168.4.1:81/camera.jpg?id=' + camera + '&lease=' + lease);
   return req;
 };
 assert.equal(pending.length, 0, 'loading the control homepage does not start a camera');
@@ -144,7 +148,7 @@ frameAt(6, 1).reply({data:'old',seq:'6'});
 await settle();
 assert.equal(image.src,'blob:work');
 await advance(300);
-frameAt(7, 1).reply({data:'again',seq:'7'});
+frameAt(7, 1).reply({status:204});
 await settle();
 assert.equal(image.attributes['data-held'],'true');
 assert.equal(image.src,'blob:work');

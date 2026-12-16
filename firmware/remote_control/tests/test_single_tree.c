@@ -95,7 +95,7 @@ static void run(enum scenario s,int travel){
             uint16_t seq=(uint16_t)(1+tick/100u);
             if((s!=REPEAT_RANGE || tree.phase!=VERIFY) && !(s==BLIND_COATING && tree.phase>=COATING && tree.phase<=PARKING))
                 tree_read(0,s==MISSING_DEPTH || (s==BAD_DEPTH_UP && spray.pump) ||
-                       (s==LATE_RANGE && tree.phase==VERIFY && tick-tree.since<1650u)?141:
+                       (s==LATE_RANGE && tree.phase==VERIFY && tick-tree.since<1650u)?144:
                        s==NEAR_FINAL && tree.phase==VERIFY?108:normal_depth,
                        route && tree.phase>=FRONT && d<175?7:0,seq,tick);
             bool seen=route && tree.phase>=FRONT && s!=NO_FRONT && s!=NO_EDGE &&
@@ -249,6 +249,10 @@ static void run(enum scenario s,int travel){
 }
 
 /* End-to-end staged recording, using the same real state machines. */
+/* 7..9: short/long approach, 10: stuck, 11..13: stale/estop/stop,
+ * 14: overshoot on trim, 15..18: no-drive boundaries, 19: delayed image
+ * after centering, 20: slow approach crosses center, 21: lost acquired target,
+ * 22..23: malformed zero-scale requests must not enable the base. */
 static void staged_demo(unsigned mode){
     tick=busy_to=0;fake_limits=21;partial_hit=false;steer=edge_step=0;
     servo_last_sent=servo_position=0;wheel_fault=0;tree=(struct tree_session){0};
@@ -257,17 +261,26 @@ static void staged_demo(unsigned mode){
     rc_control_init(&control,0);
     spray=(spray_bench_t){.stored={9000,1700,2000,false,100,0}};
     spray_command(&spray,&spray_io,&(rc_frame_t){RC_SPRAY,1,RC_SPRAY_ENTER,0},1500,0);
-    const uint16_t ms[3]={mode==6?0:1300,mode==6?0:700,1800};
+    const bool fixed=mode>=15 && mode<=18;
+    const int depth=mode==17?114:mode==18?144:129;
+    const uint16_t ms[3]={fixed||mode==6?0:1300,fixed||mode==6?0:700,1800};
     const uint16_t pwm[3]={270,310,230};
     for(unsigned j=0;j<3;j++){
         const rc_frame_t cfg={(uint8_t)(RC_DEMO_EXIT+j),(uint16_t)(j+2u),(int16_t)ms[j],(int16_t)pwm[j]};
         tree_demo_config(&cfg,0);
     }
-    for(unsigned j=0;j<3;j++)tree_read(j,j?54:128,j?260:0,1,0);
+    for(unsigned j=0;j<3;j++){
+        probe[j]=(tree_range_t){0};
+        tree_read(j,(int16_t)(j?54:depth),j?260:0,1,0);
+    }
     const bool dry=mode==1;
-    const rc_frame_t job={RC_DEMO_PREPARE,5,3600,(int16_t)(200|2048|(dry?0:16384))};
+    const rc_frame_t job={mode==23?RC_TREE_JOB:fixed||mode==22?RC_DEMO_JOB:RC_DEMO_PREPARE,5,3600,(int16_t)(2048|(dry?0:16384))};
     tree_begin(&job,0);
-    assert(tree_active() && tree.preparing && tree.demo && demo_config.count==0);
+    if(mode==22 || mode==23){
+        assert(!tree_active() && tree.error==T_PRECHECK && !control.armed && !spray.pump);
+        return;
+    }
+    assert(tree_active() && tree.preparing==!fixed && tree.fixed_base==fixed && tree.demo && demo_config.count==0);
     uint16_t seq=5;unsigned back_at=0,back_stop=0,ready_at=0,exit_at=0,exit_stop=0;
     bool seen_back=false,seen_approach=false,wet=false,go=false,forward_trim=false,reverse_trim=false;
     int plant=(mode==8?210:mode==9?98:-225),residual=0;unsigned pulses=0;
@@ -276,13 +289,18 @@ static void staged_demo(unsigned mode){
     for(tick=10;tick<65000u && tree_active();tick+=10){
         if(spray.position>0)fake_limits=0;
         if(spray.state==SPRAY_DONE)fake_limits=21;
-        if(!(tick%100u))for(unsigned j=0;j<3;j++)tree_read(j,j?54:128,j?260:0,(uint16_t)(tick/100u+1u),tick);
+        if(!(tick%100u))for(unsigned j=0;j<3;j++)tree_read(j,(int16_t)(j?54:depth),j?260:0,(uint16_t)(tick/100u+1u),tick);
         if(!(tick%50u) && !(mode==3 && tree.phase==DEMO_READY)){
             const bool approaching=tree.phase==DEMO_APPROACH;
             const bool trim=tree.phase==DEMO_TRIM || tree.phase==DEMO_TRIM_WAIT;
+            if(mode==20 && approaching && tick-tree.since>=850u)plant=100;
             const int16_t scene=(int16_t)((mode>=7 && (approaching || trim))?plant:0);
-            const int16_t x=mode==2&&(approaching||trim)?998:mode>=7?((mode==11 && trim)?997:scene):approaching?(mode==2?998:tick-tree.since<800u?-160:0):0;
-            tree_receive(&(rc_frame_t){(tree.phase==VERIFY || tree.phase==DEMO_TRIM_WAIT)?RC_TREE_PARKED:RC_TREE_FRAME,++seq,x,(int16_t)(tick/250u+1u)},tick);
+            int16_t x=scene;
+            if(fixed)x=mode==16?-51:50;
+            else if((mode==19 && tree.phase==VERIFY && go) || (mode==11 && trim))x=997;
+            else if((mode==2 || (mode==21 && (trim || tick-tree.since>=850u))) && (approaching||trim))x=998;
+            else if(mode<7 && approaching && tick-tree.since<800u)x=-160;
+            tree_receive(&(rc_frame_t){(tree.phase==VERIFY || tree.phase==DEMO_TRIM_WAIT)?RC_TREE_PARKED:mode==20&&approaching?RC_TREE_SLOW:RC_TREE_FRAME,++seq,x,(int16_t)(tick/250u+1u)},tick);
         }
         if(tree.phase==DEMO_READY){
             if(!ready_at)ready_at=tick;
@@ -310,9 +328,13 @@ static void staged_demo(unsigned mode){
             tree_receive(&(rc_frame_t){RC_STOP,0,0,0},tick);
         const enum tree_phase was=tree.phase;
         const uint16_t used_frame=tree.frame;
+        const bool lost=mode==21 && was==DEMO_APPROACH && tree.offset==998;
         spray_guard(&spray,&spray_io,control.estop,tick);
         rc_control_tick(&control,tick);
         if(tree_active())tree_tick(tick);
+        if(tick%50u==0)tree_edges(tick,50u,0);
+        if(lost)assert(!control.armed && tree.phase==DEMO_TRIM_WAIT);
+        if(fixed)assert(!control.armed && !control.output[0] && !control.output[1] && !tree.moving);
         if(was==DEMO_TRIM_WAIT && tree.phase==DEMO_TRIM){
             assert(!prior_frame || used_frame!=prior_frame);prior_frame=used_frame;++pulses;
         }
@@ -324,10 +346,10 @@ static void staged_demo(unsigned mode){
                 seen_back=true;if(!back_at)back_at=tick;
                 assert(control.target[0]==-310 && control.target[1]==-310);
             }else if(tree.phase==DEMO_APPROACH){
-                seen_approach=true;assert(control.target[0]==230 && control.target[1]==230);
+                seen_approach=true;assert(control.target[0]==(mode==20?200:230) && control.target[0]==control.target[1]);
             }else if(tree.phase==DEMO_TRIM){
                 assert(control.target[0]==control.target[1] && tree_abs(control.target[0])<=200);
-                assert(tree.trim_ms<=280 && tree.trim_ms>=160);
+                assert(tree.trim_ms<=280 && tree.trim_ms>=120);
                 if(control.target[0]>0)forward_trim=true;else reverse_trim=true;
             }else{
                 assert(tree.phase==DEPART && control.target[0]==270 && control.target[1]==270);
@@ -339,13 +361,19 @@ static void staged_demo(unsigned mode){
         if(spray.pump){wet=true;assert(tree.phase==COATING && spray.state==SPRAY_ASCEND && !dry);}
     }
     assert(!control.armed && !control.output[0] && !control.output[1] && !spray.pump);
-    if(mode==0 || mode==1 || mode==6 || ((mode>=7 && mode<=9) || mode==14)){
+    if(fixed){
+        assert(!seen_back && !seen_approach && !exit_at && !go && !pulses);
+        if(mode==15)assert(tree.phase==COMPLETE && wet && spray.position==0);
+        else assert(tree.phase==ABORTED && !wet && tree.error==(mode==16?T_STATIONARY_OFFSET:T_DEPTH));
+    }else if(mode==0 || mode==1 || mode==6 || mode==19 || mode==20 || ((mode>=7 && mode<=9) || mode==14)){
         assert(tree.phase==COMPLETE && spray.position==0 && spray.state==SPRAY_OFF && wet==!dry);
         assert(ready_at && go && (seen_approach || mode>=8));
         assert(spray.work_percent==100 && spray.stored.work_percent==100);
         if(mode>=7){
-            assert(pulses && tree_abs(plant)<=30);
+            assert(pulses && tree_abs(plant)<=50);
             if(mode==14)assert(forward_trim && reverse_trim);
+            else if(mode==20)assert(seen_back && seen_approach && reverse_trim);
+            else if(mode==19)assert(forward_trim);
             else if(mode==7)assert(forward_trim);
             else assert(reverse_trim);
         }
@@ -353,10 +381,13 @@ static void staged_demo(unsigned mode){
         else assert(!seen_back && !exit_at);
     }else{
         assert(tree.phase==ABORTED);
-        assert(tree.error==(mode==2?T_CAMERA:mode==3?T_LINK:mode==4 || mode==13?T_STOP:mode==10?T_CORRECTION:mode==11?T_FRAME_EXPIRED:T_SPRAY));
+        assert(tree.error==(mode==2 || mode==21?T_CAMERA:mode==3?T_LINK:mode==4 || mode==13?T_STOP:mode==10?T_CORRECTION:mode==11?T_FRAME_EXPIRED:T_SPRAY));
         assert(!wet);
     }
-    printf("staged demo %u phase %d fault %d\n",mode,tree.phase,tree.error);
+    if(mode==10)assert(pulses==3);
+    if(mode==21)assert(seen_approach && tree.acquired && pulses==0 && !wet && tick-tree.since<3100u);
+    printf("staged demo %u phase %d fault %d trims %u residual %d permille\n",
+           mode,tree.phase,tree.error,pulses,fixed?(mode==16?-51:50):plant);
 }
 static void bad_demo_config(void){
     control=(rc_control_t){0};tree=(struct tree_session){0};spray.state=SPRAY_CALIBRATE;
@@ -370,9 +401,9 @@ static void bad_demo_config(void){
 }
 
 int main(void){
-    assert(TREE_WORK_TOF_MIN_MM==118 && TREE_WORK_TOF_MAX_MM==138);
-    normal_depth=118;run(DRY,9000);
-    normal_depth=138;run(DRY,9000);
+    assert(TREE_WORK_TOF_MIN_MM==117 && TREE_WORK_TOF_MAX_MM==141);
+    normal_depth=117;run(DRY,9000);
+    normal_depth=141;run(DRY,9000);
     normal_depth=128;
     setvbuf(stdout,NULL,_IONBF,0);for(int s=DRY;s<=GAP_WRONG_CAMERA;s++)run((enum scenario)s,9000);
     delayed_release=contact_on_return=true;
@@ -394,7 +425,7 @@ int main(void){
     custom_hz=custom_pct=0;
     for(demo_case=1;demo_case<=4;demo_case++)run(WET,9000);
     demo_case=0;
-    for(unsigned k=0;k<15;k++)staged_demo(k);
+    for(unsigned k=0;k<24;k++)staged_demo(k);
     bad_demo_config();
     assert(RC_TREE_DRY==23 && RC_TREE_WET==24);
     const rc_frame_t start={RC_SPRAY,5,RC_TREE_DRY,200};

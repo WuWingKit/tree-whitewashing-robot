@@ -69,6 +69,18 @@ python firmware/remote_control/tools/flash_integrated.py --port COM10 --esptool 
 
 ## 构建与验证
 
+从 0.7.71 开始，ESP32 的内嵌脚本用锁定版本的 Terser 压缩。进入 firmware/remote_control，安装 Node.js 后运行以下命令。安装仅在首次准备或锁文件改变时需要，构建过程不联网安装依赖。
+
+~~~sh
+python -m pip install zopfli
+npm ci --prefix tools/web_min --ignore-scripts
+python tools/build_integrated.py --profile pcb_v2 --camera-topology stm32-hub
+node tests/test_single_web.mjs --packed
+~~~
+
+最后一步解压生成的网页数组，执行同一套拍摄页用例。保留全局函数名及外部接口名。详见[拍摄与回位测试](../../software/spray_bench/拍摄喷涂_0.7.71.md)。
+
+
 `python tools/build_integrated.py` 使用本机已准备的 IDF5.4.2、Arduino3.2.1、UVC 固定提交在英文目录构建；可通过参数指定其他 SDK 路径。固定 Arduino 提交为 `ac961f671abd5ae1da0a15fd4bee71ed807c2cf3`。不需要升级旧 Arduino IDE 环境。
 
 编译命令只生成固件，不打开串口、不刷机、不切换 Wi-Fi。

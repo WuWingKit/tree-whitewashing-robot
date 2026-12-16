@@ -23,8 +23,8 @@ int main(void) {
     rc_visual_center_observe(&s,&r,160,120,2,4,1000);assert(s.streak==1);
     rc_visual_center_observe(&s,&r,160,120,2,4,1001);assert(s.streak==1);
     r=target(64,40);rc_visual_center_observe(&s,&r,160,120,2,5,1400);assert(s.streak==2 && s.error_permille==-25 && rc_visual_centered(&s,1400));
-    r=target(65,40);rc_visual_center_observe(&s,&r,160,120,2,6,1450);assert(s.streak==0); /* 5 px > 4.8 px band. */
-    r=target(65,39);rc_visual_center_observe(&s,&r,160,120,2,7,1460);assert(s.streak==1); /* 4.5 px remains inside the 4.8 px band. */
+    r=target(69,40);rc_visual_center_observe(&s,&r,160,120,2,6,1450);assert(s.streak==0); /* 9 px > 8 px band. */
+    r=target(68,40);rc_visual_center_observe(&s,&r,160,120,2,7,1460);assert(s.streak==1); /* 8 px remains inside the 8 px band. */
     memset(&s,0,sizeof s);
     r=target(60,40);for(i=7;i<=9;i++)rc_visual_center_observe(&s,&r,160,120,2,i,800+30*i);
     assert(rc_visual_centered(&s,1100));

@@ -4,7 +4,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define RC_VISUAL_CENTER_BAND_PERMILLE 30u
+#define RC_VISUAL_CENTER_BAND_PERMILLE 50u
 #define RC_VISUAL_CENTER_FRAMES 2u
 /* The fixed reference is always the geometric image midpoint (50% width).
  * It does not depend on the detected target's present location. */

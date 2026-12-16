@@ -88,8 +88,9 @@
       selected = -1;
       lease = null;
       clearImage("选择一路摄像头");
-      message.textContent = error.message || "连接中断，请重试。";
-      if (!front) throw error;
+      message.textContent = ["AbortError", "TimeoutError"].includes(error.name)
+        ? "相机请求超时，请检查热点连接。" : error.message || "连接中断，请重试。";
+      if (!front) throw Error(message.textContent);
     } finally {
       changing = false;
       controls();
@@ -128,9 +129,12 @@
       // motion-control request queue on port 80.
       frameUrl.searchParams.set("id", String(id));
       frameUrl.searchParams.set("lease", String(lease));
+      if (sequence !== null && pictureId === id) frameUrl.searchParams.set("after", String(sequence));
+      else frameUrl.searchParams.delete("after");
       const started = performance.now();
       const response = await fetch(frameUrl, {cache: "no-store", signal: controller.signal});
       if (generation !== current) return;
+      if (response.status === 204) return; // Duplicate. Leave the old frame's expiry timer alone.
       if (response.status === 409) {
         selected = -1;
         lease = null;

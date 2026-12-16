@@ -27,6 +27,7 @@ static bool profileLive(){return profileAt && millis()-profileAt<900u;}
 static bool treeOwner=false,treeSeen=false;
 static bool demoPrepare=false;
 #ifdef TREE_CAMERA_STM32_HUB
+static const char *treeStopDetail="";
 static uint32_t treePreview,treeCameraAt;
 static bool treeFront;
 static uint16_t demoMs[3]={1000,1000,3000},demoPwm[3]={200,200,200};
@@ -169,6 +170,7 @@ static String sprayJSON() {
       String(treeFlags>>8)+","+String(treeDistance)+","+String(treeRoll)+"]"+
 #ifdef TREE_CAMERA_STM32_HUB
       ",\"profile\":["+String(profileLive()?1:0)+","+String(savedOpen)+","+String(savedClose)+","+String(jobHz)+"]"+
+      ",\"tree_stop\":\""+String(treeStopDetail)+"\""+
       ",\"sight\":["+String(lanPreviewCamera())+","+String(treeOwner?treeVisual:999)+"]"+
       ",\"ranges\":["+String(ranges[0].seen && millis()-ranges[0].at<500 && !ranges[0].status?ranges[0].mm:-1)+","+
       String(ranges[1].seen && millis()-ranges[1].at<500 && !ranges[1].status?ranges[1].mm:-1)+","+
@@ -233,7 +235,7 @@ static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq,in
     if(treeOwner)return {409,0,"任务中，请使用停止",false};
     if(op==RC_TREE_DRY || op==RC_TREE_WET){
 #ifdef TREE_CAMERA_STM32_HUB
-        if(!profileLive() || !treeSeen || now-treeAt>=600u || arg<0 || arg>16336 || (arg&2047)<80 || (arg&2047)>2000 || sprayState()!=1 ||
+        if(!profileLive() || !treeSeen || now-treeAt>=600u || arg<0 || arg>16336 || ((arg&2047)<80 && !(demo && hz && !(arg&2047))) || (arg&2047)>2000 || sprayState()!=1 ||
            !wheelModeSeen || wheelMode!=RC_WHEEL_CLOSED_LOOP || wheelFault || now-wheelModeAt>=600u ||
            lanPreviewCamera()!=((arg&8192)?0:1) || !sprayLimitsSeen || now-sprayLimitsAt>=600u ||
            (sprayLimits&63)!=21 || !(sprayConfig&RC_SPRAY_CFG_STORED) || sprayHeld ||
@@ -242,7 +244,7 @@ static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq,in
         if(hz && (hz<200 || hz>7200 || (pct!=50 && pct!=75 && pct!=100)))
             return {409,0,"请核对双板版本、频率与行程",false};
         treeFront=(arg&8192)!=0;treePreview=lanPreviewKey();treeCameraAt=now;treeVisual=999;
-        treeOwner=true;treeStartAt=sprayWebAt=now;
+        treeStopDetail="";treeOwner=true;treeStartAt=sprayWebAt=now;
 #else
         return {409,0,"需要相机版",false};
 #endif
@@ -306,6 +308,11 @@ static void sprayRequest() {
         if(now-v.source_at_ms>=RC_VISUAL_STILL_MS){
             reply(409,"{\"await_frame\":true,\"error\":\"等待新识别帧\"}");return;
         }
+        if(!front && !(arg&2047) && v.center.valid && v.center.exact &&
+           (v.center.error_permille<-(int)RC_VISUAL_CENTER_BAND_PERMILLE ||
+            v.center.error_permille>(int)RC_VISUAL_CENTER_BAND_PERMILLE)){
+            reply(409,"{\"error\":\"起点偏离中线超过 ±5%，请先对准棕色管\"}");return;
+        }
         if((v.incomplete&BROWN_INCOMPLETE_GROWTH) ||
            (front ? (x2<v.width || x2*5>9*v.width) :
              (!v.center.valid || !v.center.exact || v.center.sequence!=v.last_frame ||
@@ -334,6 +341,9 @@ static void sprayRequest() {
                !numberArg(("pwm"+suffix).c_str(),10,RC_MAX_DUTY,duty)){reply(400,"{}");return;}
             ms[i]=(uint16_t)t;pwm[i]=(uint16_t)duty;
         }
+        if(!prepare && !(arg&2047) && (ms[0] || ms[1])){
+            reply(400,"{\"error\":\"原地作业禁止行驶\"}");return;
+        }
         for(unsigned i=0;i<3;i++){demoMs[i]=ms[i];demoPwm[i]=pwm[i];}
         demoPrepare=prepare!=0;
     }
@@ -361,9 +371,12 @@ static bool sprayRelay(uint32_t now) {
         }
         if(!mcuLive() || !sprayLive() || now-treeAt>=600u || mcuEstop || otaLocked ||
            now-sprayWebAt>=1800u || (sprayWaiting && now-treeStartAt>900u)) {
+            treeStopDetail=mcuEstop?"急停已触发":otaLocked?"正在升级":!mcuLive()?"主控通信超时":
+                !sprayLive()?"台架反馈超时":now-treeAt>=600u?"单株状态超时":
+                now-sprayWebAt>=1800u?"网页监护心跳超时":"启动回执超时";
             sprayOperatorStop();sprayCancelLease();return true;
         }
-        if(!treeCameraRelay()){sprayOperatorStop();sprayCancelLease();}
+        if(!treeCameraRelay()){treeStopDetail="作业相机会话中断";sprayOperatorStop();sprayCancelLease();}
         return true;
     }
 #endif
