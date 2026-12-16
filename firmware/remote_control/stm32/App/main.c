@@ -226,7 +226,7 @@ static void wheel_feedback(uint32_t now) {
 #endif
     if(!control.armed || control.estop) return;
 #ifdef TREE_SINGLE
-    if(tree.demo && tree.phase==DEPART){
+    if(tree_demo_openloop()){
         for(unsigned i=0;i<4;i++)
             wheel_pwm[i]=(MOTOR_ENABLE_MASK&(1u<<i))?control.output[motor_sides[i]]:0;
         return;
@@ -506,8 +506,11 @@ void robot_control_poll(void) {
                         wheel_reset_ack=frame.seq;
                     continue;
                 }
+                if(frame.type>=RC_DEMO_EXIT && frame.type<=RC_DEMO_APPROACH){
+                    tree_demo_config(&frame,now);continue;
+                }
                 if(tree_active()) {tree_receive(&frame,now);continue;}
-                if(frame.type==RC_TREE_JOB || frame.type==RC_TREE_DEMO_JOB || (frame.type==RC_SPRAY && (frame.left==RC_TREE_DRY || frame.left==RC_TREE_WET))){
+                if(frame.type==RC_TREE_JOB || frame.type==RC_TREE_DEMO_JOB || frame.type==RC_DEMO_JOB || frame.type==RC_DEMO_PREPARE || (frame.type==RC_SPRAY && (frame.left==RC_TREE_DRY || frame.left==RC_TREE_WET))){
                     if(!control.estop && !control.armed && !control.test_mode && !applied_test &&
                        spray.state==SPRAY_CALIBRATE && (int16_t)(frame.seq-spray.last_command)>0)
                         tree_begin(&frame,now);

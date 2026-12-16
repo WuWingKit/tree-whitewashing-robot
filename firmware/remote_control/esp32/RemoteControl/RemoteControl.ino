@@ -260,6 +260,7 @@ void setup() {
     server.sendHeader("Cache-Control","no-store");
     server.send_P(200,"text/css; charset=utf-8",(const char *)BENCH_CSS,sizeof BENCH_CSS);
   });
+  server.on("/api/demo/go",HTTP_POST,demoGoRequest);
   server.on("/api/wheel/reset",HTTP_POST,[](){
     if(server.header("X-Tree-Bench")!="1"){reply(403,"{}");return;}
     if(!mcuLive() || !wheelModeSeen || millis()-wheelModeAt>=600u || otaLocked || mcuEstop ||

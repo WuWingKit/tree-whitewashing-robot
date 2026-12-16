@@ -25,9 +25,12 @@ static uint32_t profileAt=0;
 static uint16_t savedOpen=0,savedClose=0,jobHz=0;
 static bool profileLive(){return profileAt && millis()-profileAt<900u;}
 static bool treeOwner=false,treeSeen=false;
+static bool demoPrepare=false;
 #ifdef TREE_CAMERA_STM32_HUB
 static uint32_t treePreview,treeCameraAt;
 static bool treeFront;
+static uint16_t demoMs[3]={1000,1000,3000},demoPwm[3]={200,200,200};
+
 static int16_t treeVisual=999;
 /* Camera numbers in vision stats are 1-based. LAN slots are 0-based.
  * A blank decoded image is valid between stations. A stale buffer isn't. */
@@ -53,7 +56,7 @@ static bool treeCameraRelay() {
     const unsigned phase=treeFlags&255;
     const bool preview=renewLanPreview(treePreview,treeFront?0:1);
     // Front ToF owns SEEK. The coating and exit stages never consume vision.
-    if((phase>=5 && phase<=8) || phase==12){
+    if((phase>=5 && phase<=8) || phase==12 || phase==15 || phase==16){
         treeVisual=999;sendFrame(RC_TREE_FRAME,999,0);return true;
     }
     if(!preview)return false;
@@ -120,7 +123,8 @@ static void spraySnapshot(const rc_frame_t &frame) {
     } else if(frame.type==RC_STATUS_TREE) {
 #ifdef TREE_CAMERA_STM32_HUB
         // Start a new capture window only on entry to a stationary check.
-        if(treeOwner && (frame.left&255)==4 && ((treeFlags&255)!=4 || treeDistance!=(uint16_t)frame.right))
+        if(treeOwner && (((frame.left&255)==4 && ((treeFlags&255)!=4 || treeDistance!=(uint16_t)frame.right)) ||
+                          ((frame.left&255)==17 && (treeFlags&255)!=17)))
             treeCameraAt=millis();
 #endif
         treeAt=millis();treeSeen=true;treeFlags=(uint16_t)frame.left;
@@ -250,13 +254,31 @@ static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq,in
         sprayHoldAt=now;
     }
     const bool job=hz && (op==RC_TREE_DRY || op==RC_TREE_WET);
-    const uint16_t command=job?sendFrame(demo?RC_TREE_DEMO_JOB:RC_TREE_JOB,hz,(arg&0x27ff)|((pct/25-1)<<11)|(op==RC_TREE_WET?16384:0)):
+#ifdef TREE_CAMERA_STM32_HUB
+    if(job && demo)for(unsigned i=0;i<3;i++)sendFrame((uint8_t)(RC_DEMO_EXIT+i),demoMs[i],demoPwm[i]);
+#endif
+    const uint16_t command=job?sendFrame((uint8_t)(demo?(demoPrepare?RC_DEMO_PREPARE:RC_DEMO_JOB):(int)RC_TREE_JOB),hz,(arg&0x27ff)|((pct/25-1)<<11)|(op==RC_TREE_WET?16384:0)):
         sendFrame(RC_SPRAY,(int16_t)op,(int16_t)arg);
     if(op==RC_SPRAY_EXIT) sprayCancelLease();
     else {sprayWaiting=true;sprayPending=command;sprayPendingOp=(uint8_t)op;}
     return {202,command,nullptr,false};
 }
 
+static void demoGoRequest(){
+#ifdef TREE_CAMERA_STM32_HUB
+    long owner,seq;
+    if(server.header("X-Tree-Bench")!="1"){reply(403,"{}");return;}
+    if(!numberArg("token",1,2147483647L,owner) || !numberArg("seq",1,2147483647L,seq) ||
+       !treeOwner || !sprayToken || (uint32_t)owner!=sprayToken || (uint32_t)seq<=sprayWebSeq ||
+       millis()-sprayWebAt>=1800u || millis()-treeAt>=600u || (treeFlags&255)!=16 ||
+       !mcuLive() || otaLocked || mcuEstop || mcuArmed || mcuLeft || mcuRight){reply(409,"{}");return;}
+    sprayWebSeq=(uint32_t)seq;sprayWebAt=millis();
+    const uint16_t sent=sendFrame(RC_DEMO_GO);
+    reply(202,String("{\"seq\":")+String(sent)+"}");
+#else
+    reply(409,"{}");
+#endif
+}
 static void sprayRequest() {
     if(server.header("X-Tree-Bench")!="1") {reply(403,"{\"error\":\"local bench header required\"}");return;}
     long op,arg,owner=0,seq=0;
@@ -301,6 +323,21 @@ static void sprayRequest() {
        (demo && (!hz || (arg&8192) || (op!=RC_TREE_DRY && op!=RC_TREE_WET))))){
         reply(400,"{}");return;
     }
+#ifdef TREE_CAMERA_STM32_HUB
+    if(demo){
+        long prepare=0;
+        if(!numberArg("prepare",0,1,prepare)){reply(400,"{}");return;}
+        uint16_t ms[3],pwm[3];
+        for(unsigned i=0;i<3;i++){
+            long t,duty;const String suffix=String(i);
+            if(!numberArg(("ms"+suffix).c_str(),i==2?100:0,10000,t) ||
+               !numberArg(("pwm"+suffix).c_str(),10,RC_MAX_DUTY,duty)){reply(400,"{}");return;}
+            ms[i]=(uint16_t)t;pwm[i]=(uint16_t)duty;
+        }
+        for(unsigned i=0;i<3;i++){demoMs[i]=ms[i];demoPwm[i]=pwm[i];}
+        demoPrepare=prepare!=0;
+    }
+#endif
     const SprayReceipt receipt=sprayCommand(op,arg,owner,seq,hz,pct,demo!=0);
     if(receipt.error) {
         reply(receipt.code,String("{\"error\":\"")+receipt.error+"\""+

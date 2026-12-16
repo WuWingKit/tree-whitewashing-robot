@@ -1,0 +1,44 @@
+{
+  "version": "0.7.68-video-controls",
+  "source_base": "3ae9fff66048e9753f525379781806c3655f1078",
+  "video_demo_default": true,
+  "motion_settings": {
+    "unit_time": "ms",
+    "unit_pwm": "permille",
+    "defaults": {
+      "exit": [
+        1000,
+        200
+      ],
+      "reverse": [
+        1000,
+        200
+      ],
+      "approach": [
+        3000,
+        200
+      ]
+    },
+    "max_ms": 10000,
+    "max_pwm": 600,
+    "approach_stops_on_alignment": true
+  },
+  "work_tof_min_mm": 118,
+  "work_tof_max_mm": 138,
+  "normal_mode_preserved": true,
+  "wheel_reset_arms_vehicle": false,
+  "ota_confirmed": [],
+  "esp32": {
+    "target": "tree-robot-esp32s3",
+    "version": "0.7.68-video-controls",
+    "size": 1310528,
+    "sha256": "c60e131c97ecba9dd104cfb9cb0dcf49e78b80e039c0408535ffd92e151e33fd",
+    "file": "app.bin"
+  },
+  "stm32": {
+    "size": 97192,
+    "sha256": "12ef8f612b6e4beca4759804092a81de24689b47492b5863245f0c2ae2573c58"
+  },
+  "motion_test": false,
+  "server_deployed": false
+}

@@ -17,7 +17,7 @@ async function test(mode) {
   hidden:id==='cameraImage',setAttribute(k,v){this[k]=v},getAttribute(k){return this[k]},removeAttribute(k){delete this[k]}
  };
  const video=['preview','frontSwitch','front409'].includes(mode);
- const frames=[];let reads=0,beats=0,refresh,late;
+ const frames=[];let reads=0,beats=0,refresh,late,continued=false;
  class TestURL extends URL {static createObjectURL(){return 'blob:test'}static revokeObjectURL(){}}
  class Image {naturalWidth=160;naturalHeight=120;async decode(){}}
  const state={state:0,available:true,estop:false,owner:false,tree:[1,0,0,0,80],
@@ -27,7 +27,7 @@ async function test(mode) {
  const ctx=vm.createContext({document,window:{addEventListener(){}},localStorage:{},AbortController,AbortSignal,
   URLSearchParams,URL:TestURL,Image,location:{href:'http://192.168.4.1/single/'},
   setInterval(fn){refresh=fn},
-  performance:{now:()=>t},setTimeout(fn,ms){if([100,150,180,200,300].includes(ms)&&!(ms===300&&video)){t+=ms;fn()}},clearTimeout(){},
+  performance:{now:()=>t},setTimeout(fn,ms){if([100,150,180,200,300].includes(ms)&&!(ms===300&&video)){if(mode==='staged'&&ms===180&&state.tree[1]===16&&!continued){get('start').onclick();get('start').onclick()}t+=ms;fn()}},clearTimeout(){},
   async fetch(path,options){
    if(path instanceof URL){
     const id=Number(path.searchParams.get('id'));frames.push(id);
@@ -59,7 +59,13 @@ async function test(mode) {
    }
    if(op===1){Object.assign(state,{owner:true,state:1,result:1,ack:11});value={seq:11,token:789}}
    if(op===23||op===24){
-    assert.equal(options.body.get('demo'),mode==='demo'?'1':'0');
+    assert.equal(options.body.get('demo'),mode==='demo'||mode==='staged'?'1':'0');
+    if(mode==='demo'||mode==='staged'){
+     assert.equal(options.body.get('ms0'),'1000');assert.equal(options.body.get('pwm0'),'200');
+     assert.equal(options.body.get('ms1'),'1000');assert.equal(options.body.get('pwm1'),'200');
+     assert.equal(options.body.get('ms2'),'3000');assert.equal(options.body.get('pwm2'),'200');
+     assert.equal(options.body.get('prepare'),mode==='staged'?'1':'0');
+    }
     assert.equal(options.body.get('pct'),'75');assert.equal(options.body.get('hz'),mode==='dry'?'7200':'3600');
     assert.equal(options.body.get('preview_key'),'14');assert.equal(options.body.get('token'),'789');assert.equal(options.body.get('arg'),mode==='dry'?'6344':front?'8392':'200');
     if(mode==='staleOnArrival' && calls.filter(x=>x===23).length===1)
@@ -77,12 +83,19 @@ async function test(mode) {
    if(op===2&&mode==='heartbeat'&&!beats++)throw TypeError('lost reply');
    if(op===2&&late){late({ok:false,status:409});await new Promise(setImmediate)}
    if(op===2&&video)state.sight=[1,0];
-   if(op===2&&mode!=='reject')Object.assign(state,{owner:false,state:0,tree:[1,9,0,158,600]});
+   if(path==='/api/demo/go'){
+    assert.equal(options.body.get('token'),'789');continued=true;value={seq:15};
+   }
+   if(op===2&&mode==='staged'&&!continued){
+    Object.assign(state,{state:3,tree:[1,16,0,0,80]});
+    /* The next heartbeat timer simulates the two user clicks. */
+   }
+   if(op===2&&mode!=='reject'&&!(mode==='staged'&&!continued))Object.assign(state,{owner:false,state:0,tree:[1,9,0,158,600]});
    return {ok:true,json:async()=>value};
   }});
  for(const src of scripts)vm.runInContext(src,ctx);
  vm.runInContext(js,ctx);await new Promise(setImmediate);
- if(mode==='demo')get('demo').checked=true;
+ if(mode==='demo'||mode==='staged')get('demo').checked=true;
  if(mode.startsWith('reset')){
   Object.assign(state.encoders,{reported:true,cps:[0,0,0,0],fault_mask:15});
   if(mode==='resetMoving')state.encoders.cps[0]=20;
@@ -127,9 +140,13 @@ async function test(mode) {
  get('pct').value='75';get('safe').checked=mode!=='unchecked';get('ticks').value='200';get('speed').value=mode==='dry'?'7200':'3600';get('wet').checked=mode==='wet';
  if(mode==='invalidHz')get('speed').value='7201';
  if(mode==='invalidPct')get('pct').value='65';
- const click=get('start').onclick;await Promise.all([click(),click()]);
+ const click=get(mode==='staged'?'prepareDemo':'start').onclick;await Promise.all([click(),click()]);
  if(!video)assert.equal(frames.length,0);
  if(video&&mode!=='front409')assert.equal(calls.filter(x=>String(x).includes('/select?')).length,1);
+ if(mode==='staged'){
+  assert.equal(calls.filter(x=>x==='/api/demo/go').length,1);
+  assert.equal(calls.filter(x=>x===23).length,1);assert(continued);return;
+ }
  if(mode==='gap')assert(t>2100);
  if(mode==='staleOnArrival'){assert.deepEqual(calls.filter(x=>typeof x==='number'),[1,23,23,2]);return}
  if(mode==='invalidPct'||mode==='invalidHz'){assert(!calls.includes(1));return}
@@ -164,3 +181,5 @@ for(const m of modes)try{await test(m)}catch(e){console.error(m);throw e}
 console.log('single-tree UI:',modes.length,'scenarios passed');
 
 await test('demo');
+
+await test('staged');
