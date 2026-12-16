@@ -1,5 +1,7 @@
 # Tree Whitewashing Robot
 
+**ToF diagnosis:** The flashed 0.7.70 code and both OTA confirmations are published. Persistent status 257 cleared after full sensor power-off without firmware changes; root cause remains provisional. See the [diagnosis record](firmware/remote_control/releases/v0.7.70/TOF_257_DIAGNOSIS.zh-CN.md).
+
 **[0.7.70-visual-trim](firmware/remote_control/releases/v0.7.70/README.md)** Demo return now uses automatic forward/reverse visual trim pulses with new post-stop images before resuming coating. Keeps configurable motion settings, original modes and OTA fixes. See release notes for installation status.
 
 **[0.7.69-ota-recovery](firmware/remote_control/releases/v0.7.69/README.md)** Fix OTA offer timing and refresh complete stop reports after blocking operations. ESP32 USB read-back verified; matching STM32 cloud OTA confirmed. Includes all configurable video-demo controls from 0.7.68.
