@@ -57,3 +57,6 @@ CONFIG_ARDUINO_SELECTIVE_SimpleBLE=n
 CONFIG_ARDUINO_SELECTIVE_RainMaker=n
 CONFIG_ARDUINO_SELECTIVE_OpenThread=n
 CONFIG_ARDUINO_SELECTIVE_Insights=n
+
+# Preserve the two 0x140000 OTA slots. Keep warnings, errors and panic traces.
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y

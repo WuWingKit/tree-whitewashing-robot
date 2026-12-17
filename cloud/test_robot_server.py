@@ -1,4 +1,7 @@
 import struct
+import io
+import json
+import tempfile
 import unittest
 import zlib
 from unittest.mock import patch
@@ -15,16 +18,45 @@ class RobotServerTest(unittest.TestCase):
     frame = b'\xff\xd8test-jpeg\xff\xd9'
 
     def setUp(self):
+        archive = tempfile.TemporaryDirectory()
+        self.addCleanup(archive.cleanup)
         self.now = 500.0
         timer = patch('cloud.robot_server.time.monotonic', lambda: self.now)
         timer.start()
         self.addCleanup(timer.stop)
-        app = create_app(dict(ROBOT_ORIGIN=self.origin, ROBOT_DEVICE_TOKEN='d' * 32,
+        app = create_app(dict(ROBOT_ORIGIN=self.origin, ROBOT_DEVICE_TOKEN='d' * 32, ROBOT_FILM_DIR=archive.name,
                               ROBOT_SESSION_KEY='s' * 32, ROBOT_OPERATOR='tester',
                               ROBOT_PASSWORD_HASH=generate_password_hash('test-password')))
         self.browser = app.test_client()
         self.device = app.test_client()
         self.login()
+
+    def test_films(self):
+        key = '1797500000000'
+        path = '/api/v1/films'
+        video = b'\x1aE\xdf\xa3' + bytes(70000)
+        rows = [dict(ms=0, kind='start', id=int(key)), dict(ms=10, kind='state', state={'servo':1500}),
+                dict(ms=20, kind='frame', slot=0), dict(ms=30, kind='frame', slot=1),
+                dict(ms=40, kind='end', frames=[1, 1])]
+        data = '\n'.join(map(json.dumps, rows)).encode()
+
+        def upload(log=data, headers=None):
+            return self.browser.post(path, base_url=self.origin,
+                headers=self.browser_headers if headers is None else headers,
+                data={'video': (io.BytesIO(video), key+'.webm'), 'log': (io.BytesIO(log), key+'.jsonl')})
+        self.assertEqual(self.device.get(path, base_url=self.origin).status_code, 401)
+        self.assertEqual(upload(headers={'Origin':'https://other.invalid'}).status_code, 403)
+        self.assertEqual(upload(b'{}').status_code, 422)
+        self.assertEqual(upload(data.replace(b'"ms": 40', b'"ms": 1')).status_code, 422)
+        self.assertEqual(self.read('/films').json, [])
+        self.assertEqual(upload().status_code, 201)
+        self.assertEqual(upload().status_code, 409)
+        self.assertEqual(self.read('/films').json[0]['frames'], [1, 1])
+        for ext, expected in [('webm', video), ('jsonl', data)]:
+            relative = '/films/'+key+'/'+ext
+            self.assertEqual(self.device.get('/api/v1'+relative, base_url=self.origin).status_code, 401)
+            with self.read(relative) as reply:
+                self.assertEqual(reply.data, expected)
 
     def login(self):
         response = self.post('/login', dict(username='tester', password='test-password'))

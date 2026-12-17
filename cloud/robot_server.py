@@ -1,6 +1,8 @@
 """Single-vehicle dashboard and short-lived command relay, behind HTTPS."""
 
 import os
+import tempfile
+import re
 import json
 from flask_sock import Sock
 from werkzeug.exceptions import HTTPException
@@ -42,7 +44,7 @@ BENCH_OPERATIONS = {
     20: {0}, 21: {50, 75, 100}, 22: {0},
 }
 ACTUATOR_PROTOCOL = 'zp10s-finite-v1'
-ASSETS = {'styles.css', 'preview.js', 'operator.js', 'live.js', 'robot-v16.png', 'robot-side.png'}
+ASSETS = {'styles.css', 'preview.js', 'operator.js', 'live.js', 'robot-v16.png', 'robot-side.png', 'films.js'}
 
 
 def valid_stm32_package(image):
@@ -312,6 +314,99 @@ def create_app(settings=None):
         if asset not in ASSETS:
             abort(404)
         return send_from_directory(web, asset)
+
+    # The single operator archives recordings after parking. Never use
+    # the controller lock or the public asset directory for the archive.
+    film_dir = Path(settings.get('ROBOT_FILM_DIR',
+                                 Path(os.environ.get('STATE_DIRECTORY', app.instance_path)) / 'films'))
+    film_lock = Lock()
+    max_video = 48 * 1024**2
+    max_log = 4 * 1024**2
+    quota = int(settings.get('ROBOT_FILM_QUOTA', 2 * 1024**3))
+
+    @app.get('/films/')
+    def films_page():
+        return send_from_directory(web, 'films.html')
+
+    @app.get('/api/v1/films')
+    def film_list():
+        browser()
+        with film_lock:
+            entries = sorted(film_dir.glob('*/info.json'), reverse=True)
+            return jsonify([json.loads(p.read_text('utf8')) for p in entries])
+
+    @app.get('/api/v1/films/<key>/<name>')
+    def film_download(key, name):
+        browser()
+        if not re.fullmatch('[0-9]{13}', key) or name not in ('mp4', 'webm', 'jsonl'):
+            abort(404)
+        return send_from_directory(film_dir / key, key + '.' + name, as_attachment=True)
+
+    @app.post('/api/v1/films')
+    def save_film():
+        browser()
+        request.max_content_length = max_video + max_log + 65536
+        request.max_form_parts = 2
+        video, log = request.files.get('video'), request.files.get('log')
+        if not video or not log:
+            abort(400)
+        key, _, ext = video.filename.partition('.')
+        if (not re.fullmatch('[0-9]{13}', key) or ext not in ('mp4', 'webm')
+                or log.filename != key + '.jsonl'):
+            abort(400)
+        size = video.stream.seek(0, 2)
+        video.stream.seek(0)
+        magic = video.read(12)
+        video.stream.seek(0)
+        if size > max_video:
+            abort(413)
+        if size < 16 or not (magic[4:8] == b'ftyp' if ext == 'mp4' else magic[:4] == bytes.fromhex('1a45dfa3')):
+            abort(422)
+        data = log.read(max_log + 1)
+        if len(data) > max_log:
+            abort(413)
+        counts, states, last, ended = [0, 0], 0, -1, False
+        try:
+            for i, raw in enumerate(data.splitlines()):
+                if len(raw) > 32768 or ended:
+                    abort(422)
+                row = json.loads(raw.decode('utf8'))
+                ms, kind = row['ms'], row['kind']
+                if type(ms) is not int or not 0 <= ms <= 3600000 or ms < last:
+                    abort(422)
+                last = ms
+                if i == 0:
+                    if kind != 'start' or row['id'] != int(key):
+                        abort(422)
+                elif kind == 'frame':
+                    slot = row['slot']
+                    if type(slot) is not int or slot not in (0, 1):
+                        abort(422)
+                    counts[slot] += 1
+                elif kind == 'state' and isinstance(row['state'], dict):
+                    states += 1
+                elif kind == 'end' and row['frames'] == counts:
+                    ended = True
+                else:
+                    abort(422)
+        except (KeyError, ValueError, TypeError, RecursionError):
+            abort(422)
+        if not ended or not states or not sum(counts):
+            abort(422)
+        info = dict(id=key, ext=ext, frames=counts, duration_ms=last, samples=states, size=size+len(data))
+        with film_lock:
+            film_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if (film_dir / key).exists():
+                abort(409)
+            if sum(p.stat().st_size for p in film_dir.glob('*/*')) + info['size'] > quota:
+                abort(413)
+            with tempfile.TemporaryDirectory(dir=film_dir) as staging:
+                path = Path(staging)
+                video.save(path / video.filename)
+                (path / log.filename).write_bytes(data)
+                (path / 'info.json').write_text(json.dumps(info), encoding='utf8')
+                path.rename(film_dir / key)
+        return jsonify(info), 201
 
     @app.get('/spray-bench/')
     def bench_page():

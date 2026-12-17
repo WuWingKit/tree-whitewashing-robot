@@ -25,7 +25,7 @@ static uint32_t profileAt=0;
 static uint16_t savedOpen=0,savedClose=0,jobHz=0;
 static bool profileLive(){return profileAt && millis()-profileAt<900u;}
 static bool treeOwner=false,treeSeen=false;
-static bool demoPrepare=false;
+static bool demoPrepare=false,demoDual=false;
 #ifdef TREE_CAMERA_STM32_HUB
 static const char *treeStopDetail="";
 static uint32_t treePreview,treeCameraAt;
@@ -56,19 +56,23 @@ static bool treeCameraRelay() {
     // STM32 enters MEASURE (13) only after commanding a stop.
     const unsigned phase=treeFlags&255;
     const bool preview=renewLanPreview(treePreview,treeFront?0:1);
-    // Front ToF owns SEEK. The coating and exit stages never consume vision.
+    /* The start alignment always uses the work camera. Switch while
+       parked at READY, then switch back only after STM32 confirms exit. */
+    const bool wantFront=demoDual && (phase==16 || phase==20 || phase==21);
+    if(!sprayWaiting && ((wantFront && !treeFront) ||
+       (treeFront && (phase==13 || (demoDual && phase==17))))){
+        const int slot=wantFront?0:1;
+        if(!preview || cameras_select(slot,0)!=ESP_OK)return false;
+        treeFront=wantFront;treeCameraAt=millis();treeVisual=999;
+        portENTER_CRITICAL(&lanPreviewMux);
+        lanPreview.camera=slot;
+        portEXIT_CRITICAL(&lanPreviewMux);
+        brown_vision_select(slot+1);
+    }
     if((phase>=5 && phase<=8) || phase==12 || phase==15 || phase==16){
         treeVisual=999;sendFrame(RC_TREE_FRAME,999,0);return true;
     }
     if(!preview)return false;
-    if(treeFront && phase==13 && !sprayWaiting){
-        if(cameras_select(1,0)!=ESP_OK)return false;
-        treeFront=false;treeCameraAt=millis();
-        portENTER_CRITICAL(&lanPreviewMux);
-        lanPreview.camera=1;
-        portEXIT_CRITICAL(&lanPreviewMux);
-        brown_vision_select(2);
-    }
     brown_vision_stats_t v{};brown_vision_stats(&v);
     const uint32_t now=millis();
     treeVisual=treeObservation(v,now,phase==4 || phase==19);
@@ -159,6 +163,23 @@ static void spraySnapshot(const rc_frame_t &frame) {
     }
 }
 
+#ifdef TREE_CAMERA_STM32_HUB
+static String demoTelemetry(){
+    const uint32_t now=millis();
+    String s=",\"dual_demo\":true,\"device_ms\":"+String(now)+",\"tof\":[";
+    for(int i=0;i<3;i++){
+        const auto &p=ranges[i];
+        if(i)s+=",";
+        if(!p.seen){s+="null";continue;}
+        s+="["+String(p.mm)+","+String(p.status)+","+String(p.seq)+","+String(now-p.at)+"]";
+    }
+    const bool gpio=seenUpperGPIO && now-lastUpperGPIO<MCU_LEASE_MS;
+    s+="],\"servo_tx\":"+String(mcuServoTxCount)+",\"pump_command\":"+String((sprayFlags&RC_SPRAY_RUNNING_PUMP)?1:0);
+    s+=",\"mixer_output\":"+String(gpio?(mcuUpperLatch&RC_UPPER_MIXER?1:0):-1);
+    s+=",\"pump_output\":"+String(gpio?(mcuUpperLatch&RC_UPPER_PUMP?1:0):-1);
+    return s;
+}
+#endif
 static String sprayJSON() {
     return String("{\"available\":")+(sprayLive() && mcuLive()?"true":"false")+
       ",\"estop\":"+(mcuEstop?"true":"false")+",\"state\":"+String(sprayState())+
@@ -170,6 +191,7 @@ static String sprayJSON() {
       String(treeFlags>>8)+","+String(treeDistance)+","+String(treeRoll)+"]"+
 #ifdef TREE_CAMERA_STM32_HUB
       ",\"profile\":["+String(profileLive()?1:0)+","+String(savedOpen)+","+String(savedClose)+","+String(jobHz)+"]"+
+      demoTelemetry()+
       ",\"tree_stop\":\""+String(treeStopDetail)+"\""+
       ",\"sight\":["+String(lanPreviewCamera())+","+String(treeOwner?treeVisual:999)+"]"+
       ",\"ranges\":["+String(ranges[0].seen && millis()-ranges[0].at<500 && !ranges[0].status?ranges[0].mm:-1)+","+
@@ -243,6 +265,7 @@ static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq,in
             return {409,0,"检查下限、标定、PID与作业相机",false};
         if(hz && (hz<200 || hz>7200 || (pct!=50 && pct!=75 && pct!=100)))
             return {409,0,"请核对双板版本、频率与行程",false};
+        if(!demo)demoDual=false;
         treeFront=(arg&8192)!=0;treePreview=lanPreviewKey();treeCameraAt=now;treeVisual=999;
         treeStopDetail="";treeOwner=true;treeStartAt=sprayWebAt=now;
 #else
@@ -259,7 +282,7 @@ static SprayReceipt sprayCommand(long op,long arg,uint32_t owner,uint32_t seq,in
 #ifdef TREE_CAMERA_STM32_HUB
     if(job && demo)for(unsigned i=0;i<3;i++)sendFrame((uint8_t)(RC_DEMO_EXIT+i),demoMs[i],demoPwm[i]);
 #endif
-    const uint16_t command=job?sendFrame((uint8_t)(demo?(demoPrepare?RC_DEMO_PREPARE:RC_DEMO_JOB):(int)RC_TREE_JOB),hz,(arg&0x27ff)|((pct/25-1)<<11)|(op==RC_TREE_WET?16384:0)):
+    const uint16_t command=job?sendFrame((uint8_t)(demo?(demoPrepare?RC_DEMO_PREPARE:RC_DEMO_JOB):(int)RC_TREE_JOB),hz,(arg&0x27ff)|(demo && demoDual?8192:0)|((pct/25-1)<<11)|(op==RC_TREE_WET?16384:0)):
         sendFrame(RC_SPRAY,(int16_t)op,(int16_t)arg);
     if(op==RC_SPRAY_EXIT) sprayCancelLease();
     else {sprayWaiting=true;sprayPending=command;sprayPendingOp=(uint8_t)op;}
@@ -274,6 +297,10 @@ static void demoGoRequest(){
        !treeOwner || !sprayToken || (uint32_t)owner!=sprayToken || (uint32_t)seq<=sprayWebSeq ||
        millis()-sprayWebAt>=1800u || millis()-treeAt>=600u || (treeFlags&255)!=16 ||
        !mcuLive() || otaLocked || mcuEstop || mcuArmed || mcuLeft || mcuRight){reply(409,"{}");return;}
+    if(demoDual){
+        if(!treeFront || lanPreviewCamera()!=0){reply(409,"{}");return;}
+        treeCameraAt=millis();
+    }
     sprayWebSeq=(uint32_t)seq;sprayWebAt=millis();
     const uint16_t sent=sendFrame(RC_DEMO_GO);
     reply(202,String("{\"seq\":")+String(sent)+"}");
@@ -332,8 +359,10 @@ static void sprayRequest() {
     }
 #ifdef TREE_CAMERA_STM32_HUB
     if(demo){
-        long prepare=0;
-        if(!numberArg("prepare",0,1,prepare)){reply(400,"{}");return;}
+        if(treeOwner){reply(409,"{}");return;}
+        long prepare=0,dual=0;
+        if(!numberArg("prepare",0,1,prepare) ||
+           (server.hasArg("dual") && (!numberArg("dual",0,1,dual) || (dual && (!prepare || (arg&2047)))))){reply(400,"{}");return;}
         uint16_t ms[3],pwm[3];
         for(unsigned i=0;i<3;i++){
             long t,duty;const String suffix=String(i);
@@ -345,7 +374,7 @@ static void sprayRequest() {
             reply(400,"{\"error\":\"原地作业禁止行驶\"}");return;
         }
         for(unsigned i=0;i<3;i++){demoMs[i]=ms[i];demoPwm[i]=pwm[i];}
-        demoPrepare=prepare!=0;
+        demoPrepare=prepare!=0;demoDual=dual!=0;
     }
 #endif
     const SprayReceipt receipt=sprayCommand(op,arg,owner,seq,hz,pct,demo!=0);

@@ -89,3 +89,14 @@ h2{font-size:1.12rem}h3{font-size:.94rem}.section-heading{display:flex;justify-c
 html:not([data-live=true]) .quick-field,#frame-health:empty{display:none}
 .control-panel summary{cursor:pointer;font-weight:600;margin:4px 0 12px}
 #frame-health{margin:10px 0 0;font-variant-numeric:tabular-nums}
+
+.dashboard.films {max-width:940px;line-height:1.6;display:grid;gap:18px}
+.films .panel {display:grid;gap:14px}
+.films h1 {font-size:1.75rem}
+.films h2 {font-size:1.125rem}
+.films a {color:var(--accent);text-underline-offset:3px}
+.films input {max-width:100%}
+.films button {justify-self:start;padding:9px 18px;border:none;border-radius:7px;background:var(--accent);color:white}
+.films button:disabled {opacity:.5;cursor:default}
+.films #runs p {border-top:1px solid var(--rule);padding:12px 0}
+.films :is(#selection,#notice):empty {display:none}

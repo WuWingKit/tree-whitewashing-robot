@@ -210,7 +210,7 @@ def prepare_sketch():
     for symbol, asset in {"BENCH_CSS": bench/"bench.css", "WHEEL_STATUS_JS": bench/"wheel_status.js",
                           "BENCH_HTML": bench / "index.html", "BENCH_JS": bench / "bench.js",
                           "FIELD_HTML": bench / "field.html", "FIELD_CSS": bench / "field.css", "FIELD_JS": bench / "field.js", "LIMITS_HTML": bench / "limits.html", "LIMITS_JS": bench / "limits.js",
-                          "SINGLE_TREE_HTML": bench / "single.html", "TREE_ALIGN_HTML": bench.parent / "tree_align/index.html"}.items():
+                          "FILM_JS": bench / "film.js", "SINGLE_TREE_HTML": bench / "single.html", "TREE_ALIGN_HTML": bench.parent / "tree_align/index.html"}.items():
         content = asset.read_bytes()
         if symbol in ("BENCH_HTML", "LIMITS_HTML"):
             content = content.replace(b'<html lang="zh-CN">', b'<html lang="zh-CN" data-vehicle="true">', 1)

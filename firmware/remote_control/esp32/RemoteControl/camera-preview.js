@@ -161,6 +161,12 @@
         sequence = Number(idHeader);
         image.setAttribute("data-held", "false");
         pictureId = id;
+        // A passive sink only. Capture does not issue requests or own the lease.
+        try {
+          globalThis.treeFilm?.frame(decoded, id, sequence, age,
+            image.getAttribute("data-rotation")==="180",
+            image.getAttribute("data-channel-order")==="swap-rb");
+        } catch { /* An encoder fault must not stop the preview. */ }
         image.hidden = false;
         placeholder.hidden = true;
         const status = names[id] + " · " + decoded.naturalWidth + "×" + decoded.naturalHeight;

@@ -300,6 +300,10 @@ void setup() {
   server.on("/api/spray",HTTP_GET,[](){reply(200,sprayJSON());});
   server.on("/api/spray",HTTP_POST,sprayRequest);
 #ifdef TREE_CAMERA_STM32_HUB
+  server.on("/film.js",HTTP_GET,[](){
+    server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
+    server.send_P(200,"text/javascript; charset=utf-8",(const char *)FILM_JS,sizeof FILM_JS);
+  });
   server.on("/single/",HTTP_GET,[](){
     server.sendHeader("Cache-Control","no-store");server.sendHeader("Content-Encoding","gzip");
     server.send_P(200,"text/html; charset=utf-8",(const char *)SINGLE_TREE_HTML,sizeof SINGLE_TREE_HTML);

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>作业录像 · 树木涂白机器人</title>
+<link rel="stylesheet" href="/styles.css">
+<script defer src="/films.js"></script>
+<main class="dashboard films">
+ <a href="/">返回云端控制台</a>
+ <h1>作业录像</h1>
+ <article class="panel">
+  <h2>保存一次拍摄</h2>
+  <p>从车载热点页面点「存至云端」，或选择同一拍摄编号的视频和数据。上限为视频 48 MiB、数据 4 MiB。</p>
+  <p><a href="/" target="_blank" rel="noopener">登录控制台</a> · 登录后点击刷新列表</p>
+  <label>选择本地文件 <input id="files" type="file" multiple accept=".webm,.mp4,.jsonl"></label>
+  <p id="selection"></p><button id="save" disabled>确认保存到云端</button>
+  <p id="notice" role="status"></p>
+ </article>
+ <article class="panel">
+  <h2>拍摄记录</h2><button id="refresh">刷新列表</button>
+  <div id="runs"></div>
+ </article>
+</main></html>

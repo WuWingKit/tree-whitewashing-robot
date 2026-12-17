@@ -9,7 +9,7 @@
 #define TREE_WORK_TOF_MIN_MM 117
 #define TREE_WORK_TOF_MAX_MM 141
 enum tree_phase { IDLE, OPENING, OBSERVE, CREEP, VERIFY, COATING,
-                  DEPART, PASSING, PARKING, COMPLETE, ABORTED, FRONT, SEEK, MEASURE, TRANSFER, DEMO_BACK, DEMO_READY, DEMO_APPROACH, DEMO_TRIM, DEMO_TRIM_WAIT };
+                  DEPART, PASSING, PARKING, COMPLETE, ABORTED, FRONT, SEEK, MEASURE, TRANSFER, DEMO_BACK, DEMO_READY, DEMO_APPROACH, DEMO_TRIM, DEMO_TRIM_WAIT, DEMO_FRONT, DEMO_SLOW };
 enum tree_error { T_OK, T_PRECHECK, T_LINK, T_WHEEL, T_RANGE, T_CAMERA, T_MISSED,
                   T_DEPTH, T_SPRAY, T_TAIL, T_TIMEOUT, T_STOP, T_BASE, T_CORRECTION, T_FRAME_EXPIRED, T_RETURN_LOW, T_LOW_EARLY, T_START_LOW, T_DEMO_TIMEOUT, T_STATIONARY_OFFSET };
 typedef struct {
@@ -35,7 +35,10 @@ static struct tree_session {
     uint32_t trim_at;
     int16_t trim_pwm;
     unsigned trim_count;
-    bool demo_return, fixed_base;
+    bool demo_return, fixed_base, dual;
+    uint32_t front_drive_at;
+    int16_t first_x;
+    unsigned clear_frames;
     unsigned last_error, non_improving;
     bool route, acquired, demo, preparing;
     bool moving, released, have_frame, settled;
@@ -45,8 +48,9 @@ static uint16_t roll_sum;
 static bool tree_active(void);
 /* Three consecutive config frames belong to exactly one next start frame. */
 static struct {uint16_t ms[3],pwm[3],seq;uint32_t at;unsigned count;} demo_config;
+static bool demo_front(void){return tree.phase==DEMO_FRONT || tree.phase==DEMO_SLOW;}
 static bool tree_demo_openloop(void){return tree.demo &&
-    (tree.phase==DEPART || tree.phase==DEMO_BACK || tree.phase==DEMO_APPROACH || tree.phase==DEMO_TRIM);}
+    (demo_front() || tree.phase==DEPART || tree.phase==DEMO_BACK || tree.phase==DEMO_APPROACH || tree.phase==DEMO_TRIM);}
 static void tree_demo_config(const rc_frame_t *f,uint32_t now){
     const unsigned part=(unsigned)(f->type-RC_DEMO_EXIT);
     if(part>2)return;
@@ -60,7 +64,7 @@ static void tree_demo_config(const rc_frame_t *f,uint32_t now){
     demo_config.ms[part]=(uint16_t)f->left;demo_config.pwm[part]=(uint16_t)f->right;
     demo_config.seq=f->seq;demo_config.at=now;++demo_config.count;
 }
-static bool tree_active(void) {return (tree.phase>=OPENING && tree.phase<=PARKING) || (tree.phase>=FRONT && tree.phase<=DEMO_TRIM_WAIT);}
+static bool tree_active(void) {return (tree.phase>=OPENING && tree.phase<=PARKING) || (tree.phase>=FRONT && tree.phase<=DEMO_SLOW);}
 static uint16_t tree_mm(void) {
     int32_t sum=0;
     for(unsigned j=0;j<4;j++) sum+=tree.travel[j];
@@ -157,6 +161,9 @@ static void tree_begin(const rc_frame_t *f,uint32_t now) {
     spray.last_command=f->seq;spray.result=RC_SPRAY_REJECTED;
     tree.phase=ABORTED;tree.error=T_PRECHECK;tree.demo=false;
     const bool timed=configured && !scale;
+    /* Bit 13 on a staged, timed job requests the front camera only AFTER backing up.
+       Legacy STM32 rejects the bit rather than driving the single-camera route. */
+    const bool dual=timed && f->type==RC_DEMO_PREPARE && (f->right&8192);
     const bool config_ok=demo_config.count==3 && now-demo_config.at<1000u &&
                          (uint16_t)(demo_config.seq+1u)==f->seq;
     demo_config.count=0;
@@ -165,7 +172,7 @@ static void tree_begin(const rc_frame_t *f,uint32_t now) {
     if(spray.state!=SPRAY_CALIBRATE || now-spray.lease_at>=RC_SPRAY_MCU_TIMEOUT_MS ||
        !spray_saved(&spray) || spray.slide_delta || spray.servo_pending || spray.hold_mode ||
        spray.up_a || !bottom(spray_io.limits()) || !tree_quiet() || wheel_fault ||
-       f->right<0 || (custom?(!fraction || hz<RC_SPRAY_MIN_HZ || hz>RC_SPRAY_MAX_HZ):f->right>16336) || (!timed && (scale<80 || scale>2000)) || (demo?(f->right&8192)!=0:
+       f->right<0 || (custom?(!fraction || hz<RC_SPRAY_MIN_HZ || hz>RC_SPRAY_MAX_HZ):f->right>16336) || (!timed && (scale<80 || scale>2000)) || (demo?(!dual && (f->right&8192)!=0):
           (!tree_probes(now) || !empty_side(1) || !empty_side(2))))return;
     spray.position=0;spray.low_set=true;
     if(!spray_ready(&spray))return;
@@ -175,7 +182,7 @@ static void tree_begin(const rc_frame_t *f,uint32_t now) {
     if(spray.state!=SPRAY_OPEN_FIRST)return;
     /* Apply only to this run, after the saved profile was validated. */
     if(custom)spray.work_percent=(uint8_t)(25u+25u*fraction);
-    tree=(struct tree_session){.phase=OPENING,.demo=demo,.route=(f->right&8192)!=0,.scale=scale,.seq=f->seq,
+    tree=(struct tree_session){.phase=OPENING,.demo=demo,.dual=dual,.route=!demo && (f->right&8192)!=0,.scale=scale,.seq=f->seq,
              .start=now,.since=now,.link=now,.offset=999};
     tree.preparing=f->type==RC_DEMO_PREPARE;
     for(unsigned j=0;j<3;j++){
@@ -196,7 +203,7 @@ static void tree_receive(const rc_frame_t *f,uint32_t now) {
            (int16_t)(f->seq-tree.seq)>0 && now-tree.link<350u){
             tree.seq=f->seq;tree.link=now;tree.have_frame=false;tree.offset=997;tree.demo_return=true;
             for(unsigned j=0;j<4;j++)tree.travel[j]=0;
-            tree_phase_set(DEMO_APPROACH,now);
+            tree_phase_set(tree.dual?DEMO_FRONT:DEMO_APPROACH,now);
         }
         return;
     }
@@ -208,7 +215,7 @@ static void tree_receive(const rc_frame_t *f,uint32_t now) {
     /* During the latched cycle packets only supervise the live link. */
     if((tree.phase>=COATING && tree.phase<=PARKING) || tree.phase==SEEK)return;
     if((tree.phase==VERIFY || tree.phase==DEMO_TRIM_WAIT)!=(f->type==RC_TREE_PARKED))return;
-    const bool front=tree.route && (tree.phase==OPENING || tree.phase==FRONT);
+    const bool front=demo_front() || (tree.route && (tree.phase==OPENING || tree.phase==FRONT));
     int x=f->left;
     if(x==997){tree.offset=997;return;} /* live link, expired image */
     if(front && x>=1500 && x<=2500)x-=2000;
@@ -396,6 +403,52 @@ static void tree_ingress(uint32_t now,unsigned d,uint32_t elapsed) {
         tree_move(now,10,bias*10/18);
     } else tree_move(now,18,bias);
 }
+/* Timed filming: keep the existing slow correction, even after a camera handoff. */
+static int16_t demo_creep_pwm(void){
+    const unsigned pwm=tree.demo_pwm[2]*3u/5u;
+    return (int16_t)(pwm>200u?200u:pwm<10u?10u:pwm);
+}
+static void demo_front_tick(uint32_t now){
+    /* Bound the front leg separately. A camera stall never extends motion. */
+    if(tree.front_drive_at && now-tree.front_drive_at>=tree.demo_ms[2]){
+        tree_abort(T_TIMEOUT,now);return;
+    }
+    if(!tree.front_drive_at && now-tree.since>=5000u){tree_abort(T_CAMERA,now);return;}
+    if(tree_wait_image(now)){
+        if(!tree.front_drive_at)tree.frames=0;
+        return;
+    }
+    /* A fresh stream can initially show an empty frame. Do not drive,
+       and give the detector a bounded chance to find the right-hand pipe. */
+    if(!tree.front_drive_at && (tree.offset==998 || tree.offset<0)){
+        tree.frames=0;tree.checked=tree.frame;return;
+    }
+    if(tree.offset==998){
+        if(tree.moving)tree_brake(now);
+        /* Only decoded, distinct empty images AFTER a right edge qualify.
+           An ambiguous frame or a transport timeout is never an exit. */
+        if(!tree.edge_near || now-tree.edge_at>=1600u){tree_abort(T_CAMERA,now);return;}
+        if(tree.frame!=tree.checked){tree.checked=tree.frame;++tree.clear_frames;}
+        if(tree.clear_frames>=2 && tree_quiet()){
+            tree.have_frame=tree.acquired=tree.edge_near=false;tree.offset=997;
+            tree_phase_set(DEMO_APPROACH,now);
+        }
+        return;
+    }
+    if(tree.offset<0){tree_abort(T_CAMERA,now);return;}
+    if(tree.frame!=tree.checked || !tree.frames){
+        tree.checked=tree.frame;tree.clear_frames=0;
+        if(!tree.frames)tree.first_x=tree.offset;
+        ++tree.frames;
+        if(tree.offset>=220 && tree.phase==DEMO_FRONT)tree.phase=DEMO_SLOW;
+        tree.edge_near=tree.frames>=2 && tree.offset>=300 &&
+            (tree.offset>=tree.first_x+30 || tree.offset>=400);
+        tree.edge_at=now;
+    }
+    if(tree.frames<2)return;
+    if(!tree.front_drive_at)tree.front_drive_at=now;
+    tree_demo_drive(now,(tree.phase==DEMO_SLOW || tree.slow)?demo_creep_pwm():(int16_t)tree.demo_pwm[2]);
+}
 static void tree_tick(uint32_t now) {
     const uint16_t flags=spray_io.limits();
     const unsigned d=tree_mm();
@@ -408,9 +461,10 @@ static void tree_tick(uint32_t now) {
     if(tree.moving && (spray.pump || spray.servo_pending || servo_last_sent!=spray.opened)){
         tree_abort(T_SPRAY,now);return;
     }
-    if(tree.demo && tree.phase>=DEMO_BACK && tree.phase<=DEMO_TRIM_WAIT){
+    if(tree.demo && tree.phase>=DEMO_BACK && tree.phase<=DEMO_SLOW){
         if(!bottom(flags) || spray.pump || spray.servo_pending ||
            spray.servo!=spray.opened || servo_last_sent!=spray.opened){tree_abort(T_PRECHECK,now);return;}
+        if(demo_front()){demo_front_tick(now);return;}
         if(tree.phase==DEMO_READY){
             if(elapsed>120000u)tree_abort(T_DEMO_TIMEOUT,now);
             return;
@@ -444,11 +498,18 @@ static void tree_tick(uint32_t now) {
             else tree.non_improving=0;
             if(tree.non_improving>=3u){tree_abort(T_CORRECTION,now);return;}
             tree.last_error=error;++tree.trim_count;
-            const int pwm=tree.demo_pwm[2]>200u?200:(int)tree.demo_pwm[2];
+            const int pwm=tree.dual?demo_creep_pwm():tree.demo_pwm[2]>200u?200:(int)tree.demo_pwm[2];
             tree.trim_pwm=(int16_t)(tree.offset<0?pwm:-pwm);
             /* Shorten a reversal or a near-centre pulse to avoid hunting. */
             tree.trim_ms=(uint16_t)(reverse?120u:error>130u?280u:error>80u?200u:140u);
             tree_phase_set(DEMO_TRIM,now);return;
+        }
+        /* Wait stationary for the first decoded work image. Do not spend
+           travel time on USB re-enumeration, or drive on late front frames. */
+        if(tree.dual && !tree.settled){
+            if(tree_wait_image(now))return;
+            if(!tree_quiet())return;
+            tree.settled=true;tree.since=now;return;
         }
         if(elapsed>=350u+tree.demo_ms[2]){tree_trim_begin(now);return;}
         if(elapsed<350u)return;
@@ -462,7 +523,7 @@ static void tree_tick(uint32_t now) {
         if(tree.offset!=998 && tree.offset!=-498 && tree.offset>0){tree_trim_begin(now);return;}
         /* Coarse return may be faster than trim. With delayed vision use
          * only the trim speed until a current frame arrives. */
-        tree_demo_drive(now,(int16_t)(tree.slow && tree.demo_pwm[2]>200u?200u:tree.demo_pwm[2]));return;
+        tree_demo_drive(now,tree.dual?demo_creep_pwm():(int16_t)(tree.slow && tree.demo_pwm[2]>200u?200u:tree.demo_pwm[2]));return;
     }
     /* Stop consulting target geometry after commit. On departure we
      * need only the side probes, never the elevated work sensor. */
@@ -575,13 +636,11 @@ static void tree_tick(uint32_t now) {
         if(!tree.released || spray.servo_pending || spray.servo!=spray.opened || servo_last_sent!=spray.opened || spray.pump){
             tree_abort(T_SPRAY,now);return;
         }
-        if(!tree.demo){
         if(spray.state!=SPRAY_DONE)return;
         if(!tree.done_at)tree.done_at=now;
         if(!bottom(flags)){
             if(now-tree.done_at>300u)tree_abort(T_RETURN_LOW,now);
             return;
-        }
         }
         for(unsigned j=0;j<4;j++)tree.travel[j]=0;
         tree.depart_at=now;
@@ -611,6 +670,7 @@ static void tree_tick(uint32_t now) {
         }
         return;
     }
+    if(tree.phase==DEPART && (!bottom(flags) || spray.state!=SPRAY_DONE)){tree_abort(T_RETURN_LOW,now);return;}
     if(tree.demo && tree.phase==DEPART){
         if(elapsed>=350u+tree.demo_ms[0]){
             tree_brake(now);tree_phase_set(PASSING,now);return;
