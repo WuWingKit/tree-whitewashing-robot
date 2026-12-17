@@ -1,5 +1,7 @@
 # 当前机械模型
 
+[V25 整车与 V26 加强座资料](https://github.com/WuWingKit/tree-whitewashing-robot/releases/tag/prototype-2026-12-17)在发布附件内，装配前请读[模型差异与核验边界](../../docs/16-prototype-reproduction.md)。以下保留早期零件归档。
+
 整理日期：2026-11-21。模型从本地已交付版本原样复制，未重新修改几何。原有目录、旧版本和验证缓存均保留在本地。
 
 |目录|当前用途|先看|

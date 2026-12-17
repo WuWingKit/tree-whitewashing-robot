@@ -6,9 +6,11 @@ import subprocess
 from prepare import ROOT
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument("--cc", default="msvc");p.add_argument("--suite",choices=["core","ota","camera","spray","slide","wheel","brown","visual-center","camera-image","camera-access","tree-align","single-tree","mixer","wheel-reset","ota-feedback"],default="core");a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument("--cc", default="msvc");p.add_argument("--suite",choices=["core","tof","ota","camera","spray","slide","wheel","brown","visual-center","camera-image","camera-access","tree-align","single-tree","mixer","wheel-reset","ota-feedback"],default="core");a=p.parse_args()
     out=ROOT/"stm32/build/tests";out.mkdir(parents=True,exist_ok=True)
-    if a.suite == "ota-feedback":
+    if a.suite == "tof":
+        src=[ROOT/"tests/test_tof.c"]
+    elif a.suite == "ota-feedback":
         src=[ROOT/"tests/test_ota_feedback.cpp"]
     elif a.suite == "wheel-reset":
         src=[ROOT/"tests/test_wheel_reset.c"]

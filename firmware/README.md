@@ -1,7 +1,6 @@
 # 固件目录
 
-> **V4.2 开发交接。** 本目录最新 ESP32 源码为 `0.5.5-dual-usb-spi`，目标板型 `pcb_v2`。当前接线、运行状态及水泵复测见[开发交接说明](../docs/15-v42-team-handoff.md)。下方早期联调记录按历史保留。
-
+当前整理基于 `0.7.73-dual-film`，使用 `pcb_v2`、STM32 USB Hub 和四轮 PID。包含 STM32 ToF 轮询恢复补丁。前摄分辨率不足，自动进场暂不可用。请先读[复刻说明](../docs/16-prototype-reproduction.md)。下方 0.5.5 与更早的交接记录仅供参考。
 
 [remote_control](remote_control/README.md)提供2026-11-08底盘开环无线遥控测试：STM32F407 HAL本地驱动、ESP32-S3 Arduino无线转发和电脑浏览器操作页。接线、构建和验证范围见该目录。
 

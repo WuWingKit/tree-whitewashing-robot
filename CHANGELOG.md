@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-17 · V4.2 样车阶段发布
+
+- 以 0.7.73 为基线整理三语首页、单株实测、录像导出和 [复刻说明](docs/16-prototype-reproduction.md)。[下载视频、模型与答辩稿](https://github.com/WuWingKit/tree-whitewashing-robot/releases/tag/prototype-2026-12-17)。
+- 前摄分辨率不足，暂时无法可靠用于自动进场。双摄功能保留为开发参考。右摄原地作业与行驶拍摄分开说明。
+- 新增 STM32 测距轮询恢复补丁与模拟测试，清除重启前的旧读数，避免单只探头持续未就绪时拖慢其他探头。通过 PID 双槽构建。本次未烧录。
+- 历史版本见[固件记录](firmware/remote_control/releases/)，包括 [0.7.71 原地测试](software/spray_bench/拍摄喷涂_0.7.71.md)、[0.7.72 OTA](firmware/remote_control/releases/v0.7.72/README.md) 和 [0.7.73 拍摄与归档](software/spray_bench/双摄拍摄_0.7.73.md)。
+
 ## 2026-12-08 V4.2 0.7.29 双入口与四轮 PID
 
 - 云端控制台提供局域网直连入口，热点内可直接打开同一套喷涂台架界面。
